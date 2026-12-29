@@ -94,6 +94,8 @@ interface ScriptPendingProposal {
   scope: { type: ScreenplayScopeType; nodeIds: string[] };
   replacements: ScreenplayNode[];
   proposalText: string;
+  baseUpdatedAt: string;
+  sourceDigest: string;
   lineIndex: number;
 }
 
@@ -713,6 +715,8 @@ export function FloatingAI({ projectId, scopeNodeIds, onSend, mode = "script" }:
               scope: { type: ScreenplayScopeType; nodeIds: string[] };
               replacements: ScreenplayNode[];
               proposalText: string;
+              baseUpdatedAt: string;
+              sourceDigest: string;
             }
           | {
               data: {
@@ -720,6 +724,8 @@ export function FloatingAI({ projectId, scopeNodeIds, onSend, mode = "script" }:
                 scope: { type: ScreenplayScopeType; nodeIds: string[] };
                 replacements: ScreenplayNode[];
                 proposalText: string;
+                baseUpdatedAt: string;
+                sourceDigest: string;
               };
             }
         >(`/api/projects/${projectId}/episodes/${episodeId}/screenplay/revise`, {
@@ -763,6 +769,8 @@ export function FloatingAI({ projectId, scopeNodeIds, onSend, mode = "script" }:
         },
         replacements: Array.isArray(proposal.replacements) ? proposal.replacements : [],
         proposalText,
+        baseUpdatedAt: proposal.baseUpdatedAt,
+        sourceDigest: proposal.sourceDigest,
         lineIndex: -1,
       });
       onSend?.({ projectId, text: next, scopeNodeIds: frozenScope.nodeIds });
@@ -856,6 +864,8 @@ export function FloatingAI({ projectId, scopeNodeIds, onSend, mode = "script" }:
               replacements: pendingProposal.replacements,
               scope: pendingProposal.scope,
               baseUpdatedAt: flushed.updatedAt,
+              proposalBaseUpdatedAt: pendingProposal.baseUpdatedAt,
+              sourceDigest: pendingProposal.sourceDigest,
             },
             noCache: true,
             timeoutMs: 60_000,

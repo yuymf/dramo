@@ -33,6 +33,7 @@ export interface BeatRevisedDetail {
 
 export interface FlushDetail {
   done?: () => void;
+  fail?: (error: unknown) => void;
 }
 
 /** Split outline markdown on blank-line runs; keep trailing empties. */
@@ -87,17 +88,16 @@ export function dispatchOutlineRevised(markdown: string): void {
 
 export function requestOutlineFlush(timeoutMs = 4000): Promise<void> {
   if (typeof window === "undefined") return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
+  return new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error("保存大纲超时，请稍后重试")), timeoutMs);
     window.dispatchEvent(
-      new CustomEvent<FlushDetail>(OUTLINE_FLUSH_EVENT, { detail: { done } })
+      new CustomEvent<FlushDetail>(OUTLINE_FLUSH_EVENT, {
+        detail: {
+          done: () => { window.clearTimeout(timer); resolve(); },
+          fail: (error) => { window.clearTimeout(timer); reject(error); },
+        },
+      })
     );
-    window.setTimeout(done, timeoutMs);
   });
 }
 

@@ -1,7 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { pendingSave, trackSave } from "@/lib/api/pendingSaves";
 import { useParams } from "next/navigation";
+import { nanoid } from "nanoid";
 import { Loader2, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/Toast";
@@ -16,6 +18,8 @@ import {
 
 type ViewId = "panel" | "table" | "canvas";
 
+type DraftShot = ShotRecord & { key: string };
+
 function emptyShot(heading: string): ShotRecord {
   return { sceneHeading: heading, description: "", camera: "", design: "" };
 }
@@ -24,45 +28,85 @@ export default function StoryboardPage() {
   const params = useParams<{ id: string }>();
   const projectId = params?.id ?? "";
   const { showToast } = useToast();
-  const [episodeId, setEpisodeId] = useState<string | null>(null);
+  const documentRef = useRef<{ episodeId: string; saving: boolean } | null>(null);
   const [scenes, setScenes] = useState<SceneRecord[]>([]);
-  const [shots, setShots] = useState<ShotRecord[]>([]);
+  const [shots, setShots] = useState<DraftShot[]>([]);
   const [view, setView] = useState<ViewId>("panel");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const shotsRef = useRef(shots);
-  shotsRef.current = shots;
-
-  const load = useCallback(async () => {
-    if (!projectId) return;
-    setLoading(true);
-    try {
-      const eid = await firstEpisodeId(projectId);
-      const [sceneDoc, shotDoc] = await Promise.all([listScenes(projectId, eid), listShots(projectId, eid)]);
-      setEpisodeId(eid);
-      setScenes(sceneDoc.scenes);
-      setShots(shotDoc.shots);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "加载分镜失败", "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [projectId, showToast]);
+  const [dirty, setDirty] = useState(false);
+  const edits = useRef(0);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    async function load() {
+      setLoading(true);
+      setSaving(false);
+      setDirty(false);
+      setShots([]);
+      setScenes([]);
+      try {
+        const eid = await firstEpisodeId(projectId);
+        await pendingSave(`${projectId}/${eid}/shots`)?.catch(() => {});
+        if (cancelled) return;
+        const [sceneDoc, shotDoc] = await Promise.all([listScenes(projectId, eid), listShots(projectId, eid)]);
+        if (cancelled) return;
+        documentRef.current = { episodeId: eid, saving: false };
+        setScenes(sceneDoc.scenes);
+        setShots(shotDoc.shots.map(shot => ({ ...shot, key: shot.id ?? nanoid() })));
+      } catch (err) {
+        if (!cancelled) showToast(err instanceof Error ? err.message : "加载分镜失败", "error");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    if (projectId) void load();
+    return () => {
+      cancelled = true;
+      documentRef.current = null;
+    };
+  }, [projectId, showToast]);
+
+  function edit(change: (rows: DraftShot[]) => DraftShot[]) {
+    edits.current++;
+    setDirty(true);
+    setShots(change);
+  }
+
+  function rowActions(key: string) {
+    return {
+      onChange: (next: ShotRecord) => edit(rows => rows.map(row =>
+        row.key === key ? { ...next, key, id: row.id } : row)),
+      onRemove: () => edit(rows => rows.filter(row => row.key !== key)),
+    };
+  }
 
   const persist = async () => {
-    if (!episodeId || saving) return;
+    const doc = documentRef.current;
+    if (!doc || doc.saving) return;
+    doc.saving = true;
     setSaving(true);
+    const revision = edits.current;
     try {
-      const saved = await putShots(projectId, episodeId, shotsRef.current);
-      setShots(saved.shots);
+      const saved = await trackSave(
+        `${projectId}/${doc.episodeId}/shots`,
+        putShots(projectId, doc.episodeId, shots.map(({ key: _key, ...shot }) => shot))
+      );
+      if (documentRef.current !== doc) return;
+      // The server orders by sortOrder. Match the submitted snapshot, never the live index.
+      const byKey = new Map(shots.map((row, i) => [row.key, saved.shots[i]]));
+      const unchanged = edits.current === revision;
+      setShots(rows => rows.map(row => {
+        const result = byKey.get(row.key);
+        if (!result) return row;
+        return unchanged ? { ...result, key: row.key } : { ...row, id: row.id ?? result.id };
+      }));
+      if (unchanged) setDirty(false);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "保存镜头失败", "error");
+      if (documentRef.current === doc) showToast(err instanceof Error ? err.message : "保存镜头失败", "error");
     } finally {
-      setSaving(false);
+      doc.saving = false;
+      if (documentRef.current === doc) setSaving(false);
     }
   };
 
@@ -104,12 +148,16 @@ export default function StoryboardPage() {
             size="sm"
             variant="outline"
             disabled={loading || !defaultHeading}
-            onClick={() => setShots((prev) => [...prev, emptyShot(defaultHeading)])}
+            onClick={() => {
+              const row = { ...emptyShot(defaultHeading), key: nanoid() };
+              edit(rows => [...rows, row]);
+            }}
           >
             <Plus className="w-3.5 h-3.5" />
             添加镜头
           </Button>
-          <Button type="button" size="sm" variant="accent" disabled={loading || saving} onClick={() => void persist()}>
+          {dirty && !saving && <span className="text-xs" role="status">未保存</span>}
+          <Button type="button" size="sm" variant="accent" disabled={loading || saving || !documentRef.current} onClick={() => void persist()}>
             {saving ? "保存中…" : "保存镜头"}
           </Button>
         </div>
@@ -140,12 +188,11 @@ export default function StoryboardPage() {
             <tbody>
               {shots.map((shot, index) => (
                 <ShotRow
-                  key={shot.id ?? `new-${index}`}
+                  key={shot.key}
                   shot={shot}
                   index={index}
                   scenes={scenes}
-                  onChange={(next) => setShots((prev) => prev.map((row, i) => (i === index ? next : row)))}
-                  onRemove={() => setShots((prev) => prev.filter((_, i) => i !== index))}
+                  {...rowActions(shot.key)}
                 />
               ))}
             </tbody>
@@ -159,14 +206,13 @@ export default function StoryboardPage() {
             }
           >
             {shots.map((shot, index) => (
-              <li key={shot.id ?? `new-${index}`} className="rounded-xl border border-[var(--at-border)] bg-[var(--at-surface)] p-4">
+              <li key={shot.key} className="rounded-xl border border-[var(--at-border)] bg-[var(--at-surface)] p-4">
                 {shot.stale ? <p className="text-[11px] text-[var(--at-error)] mb-2">场次已改，镜头过期</p> : null}
                 <ShotFields
                   shot={shot}
                   index={index}
                   scenes={scenes}
-                  onChange={(next) => setShots((prev) => prev.map((row, i) => (i === index ? next : row)))}
-                  onRemove={() => setShots((prev) => prev.filter((_, i) => i !== index))}
+                  {...rowActions(shot.key)}
                 />
               </li>
             ))}

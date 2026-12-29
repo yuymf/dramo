@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { MemberRole, Prisma } from '@prisma/client';
 import { prisma } from '../lib/db.js';
 import { startWorkflowRun } from '../lib/agentos-client.js';
@@ -86,27 +87,20 @@ export function assertExactContiguousSelection(
   for (let i = 0; i < nodes.length; i += 1) {
     idToIndex.set(nodes[i].id, i);
   }
-  const indices: number[] = [];
-  const seen = new Set<string>();
-  for (const id of nodeIds) {
-    if (seen.has(id)) continue;
-    seen.add(id);
+  const uniqueIds = new Set(nodeIds);
+  let min = nodes.length;
+  let max = -1;
+  for (const id of uniqueIds) {
     const idx = idToIndex.get(id);
     if (idx === undefined) {
       throw new AppException(ErrorCode.INVALID_INPUT, '选区包含不存在的节点，请重新选择');
     }
-    indices.push(idx);
+    min = Math.min(min, idx);
+    max = Math.max(max, idx);
   }
-  indices.sort((a, b) => a - b);
-  const min = indices[0];
-  const max = indices[indices.length - 1];
-  if (indices.length !== max - min + 1) {
+  // Distinct IDs have distinct indexes. An exact span cannot contain a gap.
+  if (uniqueIds.size !== max - min + 1) {
     throw new AppException(ErrorCode.INVALID_INPUT, '选区必须是连续节点，不能隔空选择');
-  }
-  for (let i = min; i <= max; i += 1) {
-    if (!indices.includes(i)) {
-      throw new AppException(ErrorCode.INVALID_INPUT, '选区必须是连续节点，不能隔空选择');
-    }
   }
 }
 
@@ -171,6 +165,26 @@ export interface ReviseProposal {
   replacements: ScreenplayNode[];
   /** Human-readable proposal text for Floating AI (before Accept writes). */
   proposalText: string;
+  /** Version the proposal was generated against; Accept re-checks it. */
+  baseUpdatedAt: string;
+  /** Fingerprint of the scoped source text; Accept re-checks it. */
+  sourceDigest: string;
+}
+
+/** Fingerprint of the exact scoped source nodes a proposal was derived from. */
+export function proposalSourceDigest(nodes: ScreenplayNode[], nodeIds: string[]): string {
+  const ids = new Set(nodeIds);
+  const source = nodes
+    .filter((node) => ids.has(node.id))
+    .map((node) => [node.id, node.type, node.text]);
+  return createHash('sha256').update(JSON.stringify(source)).digest('hex');
+}
+
+function requireProposalToken(value: unknown, name: string): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new AppException(ErrorCode.MISSING_REQUIRED_FIELD, `${name} 不能为空`);
+  }
+  return value;
 }
 
 /**
@@ -331,17 +345,15 @@ async function tryAgentOsRevise(input: {
   let llmHeaders: Record<string, string>;
   try {
     llmHeaders = await llmConfigService.getLLMHeaders(input.userId, 'TEXT_LLM');
-  } catch (err) {
-    if (err instanceof AppException) {
-      throw new AppException(ErrorCode.LLM_NOT_CONFIGURED, '未配置默认文本模型，请先在设置中配置 LLM');
-    }
+  } catch {
     throw new AppException(ErrorCode.LLM_NOT_CONFIGURED, '未配置默认文本模型，请先在设置中配置 LLM');
   }
 
   const scoped = sliceScope(input.nodes, input.nodeIds);
 
+  let res: Response;
   try {
-    const res = await startWorkflowRun(
+    res = await startWorkflowRun(
       REVISE_WORKFLOW_ID,
       {
         instruction: input.instruction,
@@ -350,18 +362,24 @@ async function tryAgentOsRevise(input: {
       },
       { llmHeaders, requestId: input.requestId, timeoutMs: 90_000 }
     );
-
-    const parsed = parseRevisePayload(await res.json());
-    if (!parsed) {
-      logger.warn({ requestId: input.requestId }, 'reviseworkflow returned no usable nodes');
-      throw new AppException(ErrorCode.UPSTREAM_ERROR, 'AI 返回的修订结果无效', { retryable: true });
-    }
-    return parsed;
-  } catch (err) {
-    if (err instanceof AppException) throw err;
-    logger.info({ err, requestId: input.requestId }, 'reviseworkflow unavailable');
+  } catch {
+    // The HTTP client has already logged this transport failure.
     return null;
   }
+
+  let parsed: ScreenplayNode[] | null;
+  try {
+    parsed = parseRevisePayload(await res.json());
+  } catch {
+    // SyntaxError.message and stack can contain a fragment of the response.
+    logger.warn({ status: res.status, requestId: input.requestId }, 'Invalid AgentOS revision response');
+    return null;
+  }
+  if (!parsed) {
+    logger.warn({ status: res.status, requestId: input.requestId }, 'reviseworkflow returned no usable nodes');
+    throw new AppException(ErrorCode.UPSTREAM_ERROR, 'AI 返回的修订结果无效', { retryable: true });
+  }
+  return parsed;
 }
 
 export function parseRevisePayload(payload: unknown): ScreenplayNode[] | null {
@@ -560,12 +578,6 @@ function requireBaseUpdatedAt(value: unknown): string {
   return new Date(ms).toISOString();
 }
 
-function assertUnchangedUpdatedAt(actual: Date, baseUpdatedAtIso: string): void {
-  if (actual.toISOString() !== baseUpdatedAtIso) {
-    throw new AppException(ErrorCode.CONFLICT, '剧本已变化，请重新加载');
-  }
-}
-
 export class ScreenplayService {
   async requireAccess(
     projectId: string,
@@ -635,6 +647,7 @@ export class ScreenplayService {
     const nodes = parseNodesInput(body.nodes);
 
     const screenplay = await this.persistWithVersion({
+      projectId,
       existing: loaded.screenplay,
       episodeId: loaded.episodeId,
       title,
@@ -644,7 +657,6 @@ export class ScreenplayService {
       baseUpdatedAt,
     });
 
-    await deriveFromNodes(projectId, nodes, episodeId);
     return toDoc(screenplay, loaded.access.format);
   }
 
@@ -693,6 +705,7 @@ export class ScreenplayService {
     const cover = normalizeCover(version.cover);
     const nodes = parseNodesInput(version.nodes);
     const screenplay = await this.persistWithVersion({
+      projectId,
       existing: loaded.screenplay,
       episodeId: loaded.episodeId,
       title: loaded.screenplay.title,
@@ -701,7 +714,6 @@ export class ScreenplayService {
       summary: `回滚到 v${version.version}`,
     });
 
-    await deriveFromNodes(projectId, nodes, episodeId);
     return toDoc(screenplay, loaded.access.format);
   }
 
@@ -744,6 +756,8 @@ export class ScreenplayService {
       scope,
       replacements,
       proposalText: formatProposalText(replacements),
+      baseUpdatedAt: loaded.screenplay.updatedAt.toISOString(),
+      sourceDigest: proposalSourceDigest(current, scope.nodeIds),
     };
   }
 
@@ -754,7 +768,13 @@ export class ScreenplayService {
     projectId: string,
     episodeId: string,
     userId: string,
-    body: { replacements?: unknown; scope?: unknown; baseUpdatedAt?: unknown }
+    body: {
+      replacements?: unknown;
+      scope?: unknown;
+      baseUpdatedAt?: unknown;
+      proposalBaseUpdatedAt?: unknown;
+      sourceDigest?: unknown;
+    }
   ): Promise<ScreenplayDoc> {
     const loaded = await this.loadEpisode(projectId, episodeId, userId, { write: true });
     if (!loaded.screenplay) {
@@ -768,11 +788,20 @@ export class ScreenplayService {
       throw new AppException(ErrorCode.INVALID_INPUT, 'replacements 不能为空');
     }
 
+    const proposalBase = requireProposalToken(body.proposalBaseUpdatedAt, '提案基准');
+    const sourceDigest = requireProposalToken(body.sourceDigest, '提案指纹');
+    if (proposalBase !== loaded.screenplay.updatedAt.toISOString()) {
+      throw new AppException(ErrorCode.CONFLICT, '提案已过时，请重新预览');
+    }
     const current = normalizeNodes(loaded.screenplay.nodes);
     const scope = this.resolveScopeNodeIds(current, parsedScope);
+    if (proposalSourceDigest(current, scope.nodeIds) !== sourceDigest) {
+      throw new AppException(ErrorCode.CONFLICT, '提案内容已变化，请重新预览');
+    }
     const nodes = applyNodePatch(current, replacements, scope.nodeIds);
     const cover = normalizeCover(loaded.screenplay.cover);
     const screenplay = await this.persistWithVersion({
+      projectId,
       existing: loaded.screenplay,
       episodeId: loaded.episodeId,
       title: loaded.screenplay.title,
@@ -782,7 +811,6 @@ export class ScreenplayService {
       baseUpdatedAt,
     });
 
-    await deriveFromNodes(projectId, nodes, episodeId);
     return toDoc(screenplay, loaded.access.format);
   }
 
@@ -906,6 +934,7 @@ export class ScreenplayService {
   }
 
   private async persistWithVersion(input: {
+    projectId: string;
     existing: LoadedEpisode['screenplay'];
     episodeId: string;
     title: string;
@@ -922,29 +951,47 @@ export class ScreenplayService {
       try {
         return await prisma.$transaction(async (tx) => {
           const current = existing;
+          let screenplay;
           if (current && input.baseUpdatedAt) {
-            const fresh = await tx.screenplay.findUnique({
-              where: { id: current.id },
-              select: { updatedAt: true },
+            // Conditional write: the version check happens on the row itself,
+            // under the UPDATE's row lock, not on an earlier unlocked read.
+            const baseMs = Date.parse(input.baseUpdatedAt);
+            const updated = await tx.screenplay.updateMany({
+              where: { id: current.id, updatedAt: new Date(baseMs) },
+              data: {
+                title: input.title,
+                cover: coverJson,
+                nodes: nodesJson,
+                // Strictly newer than any base this request could have used.
+                updatedAt: new Date(Math.max(Date.now(), baseMs + 1)),
+              },
             });
-            if (!fresh) {
-              throw new AppException(ErrorCode.NOT_FOUND, '剧本不存在');
-            }
-            assertUnchangedUpdatedAt(fresh.updatedAt, input.baseUpdatedAt);
-          }
-          const screenplay = current
-            ? await tx.screenplay.update({
+            if (updated.count === 0) {
+              const found = await tx.screenplay.findUnique({
                 where: { id: current.id },
-                data: { title: input.title, cover: coverJson, nodes: nodesJson },
-              })
-            : await tx.screenplay.create({
-                data: {
-                  episodeId: input.episodeId,
-                  title: input.title,
-                  cover: coverJson,
-                  nodes: nodesJson,
-                },
+                select: { id: true },
               });
+              if (!found) {
+                throw new AppException(ErrorCode.NOT_FOUND, '剧本不存在');
+              }
+              throw new AppException(ErrorCode.CONFLICT, '剧本已变化，请重新加载');
+            }
+            screenplay = await tx.screenplay.findUniqueOrThrow({ where: { id: current.id } });
+          } else if (current) {
+            screenplay = await tx.screenplay.update({
+              where: { id: current.id },
+              data: { title: input.title, cover: coverJson, nodes: nodesJson },
+            });
+          } else {
+            screenplay = await tx.screenplay.create({
+              data: {
+                episodeId: input.episodeId,
+                title: input.title,
+                cover: coverJson,
+                nodes: nodesJson,
+              },
+            });
+          }
 
           const latest = await tx.screenplayVersion.findFirst({
             where: { screenplayId: screenplay.id },
@@ -961,6 +1008,10 @@ export class ScreenplayService {
               nodes: screenplay.nodes as Prisma.InputJsonValue,
             },
           });
+
+          // Derivation is part of the same transaction: a failure here rolls
+          // back the screenplay row and the version row as well.
+          await deriveFromNodes(input.projectId, input.nodes, input.episodeId, tx);
 
           return screenplay;
         });

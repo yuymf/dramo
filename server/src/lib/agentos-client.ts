@@ -60,35 +60,34 @@ export async function startWorkflowRun(
 
   logger.info({ url, workflowId, requestId: opts?.requestId }, 'Starting AgentOS workflow');
 
+  let res: Response;
   try {
-    const res = await fetch(url, {
+    res = await fetch(url, {
       method: 'POST',
       headers,
       body: formData.toString(),
       signal: AbortSignal.timeout(timeoutMs),
     });
-
-    const duration = Date.now() - startTime;
-
-    if (!res.ok) {
-      const errorText = await res.text();
-      logger.error({ status: res.status, error: errorText, duration, url }, 'AgentOS workflow failed');
-      throw new Error(`AGENTOS_${res.status}: ${errorText}`);
-    }
-
-    logger.info({ duration, url }, 'AgentOS workflow started');
-    return res;
   } catch (err: unknown) {
     const duration = Date.now() - startTime;
 
     if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
-      logger.error({ duration, url, timeoutMs }, 'AgentOS workflow timeout');
+      logger.error({ duration, workflowId, requestId: opts?.requestId, timeoutMs }, 'AgentOS workflow timeout');
       throw new Error('AGENTOS_TIMEOUT');
     }
 
-    logger.error({ err, duration, url }, 'AgentOS workflow error');
-    throw err;
+    logger.error({ duration, workflowId, requestId: opts?.requestId }, 'AgentOS workflow error');
+    throw new Error('AGENTOS_NETWORK_ERROR');
   }
+
+  const duration = Date.now() - startTime;
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    logger.error({ status: res.status, duration, workflowId, requestId: opts?.requestId }, 'AgentOS workflow failed');
+    throw new Error(`AGENTOS_${res.status}`);
+  }
+  logger.info({ duration, url }, 'AgentOS workflow started');
+  return res;
 }
 
 /**

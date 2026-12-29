@@ -363,6 +363,63 @@ describe('TaskRunnerService', () => {
     });
   });
 
+  describe('cancel during generation', () => {
+    it('does not upload, create an Asset, or attach an image after cancellation', async () => {
+      const task = makeTask();
+      let canceled = false;
+      let finishGeneration: () => void = () => {};
+      const generated = new Promise<string>((resolve) => {
+        finishGeneration = () => resolve('iVBORw0KGgo=');
+      });
+      (mockPrisma.generationTask.create as jest.MockedFunction<typeof mockPrisma.generationTask.create>)
+        .mockResolvedValue(task as never);
+      mockPool.pickWorker.mockResolvedValue({
+        id: 'sd-1',
+        baseUrl: 'http://127.0.0.1:7860',
+        weight: 1,
+        capabilities: ['txt2img'],
+        queue: 1,
+        failCount: 0,
+        healthy: true,
+      });
+      mockPool.txt2img.mockReturnValue(generated as never);
+      mockStore.getTask.mockImplementation(
+        async () => makeTask({ status: canceled ? 'canceled' : 'running' }) as never
+      );
+      mockStore.updateTask.mockImplementation(async () => {
+        canceled = true;
+        return makeTask({ status: 'canceled' }) as never;
+      });
+      mockStore.updateTaskIfActive.mockImplementation(
+        async () => (canceled ? null : task) as never
+      );
+
+      await service.createTask({
+        userId: 'user-1',
+        projectId: 'proj-1',
+        kind: 'portrait',
+        entityId: 'char-1',
+        prompt: 'a portrait',
+      });
+      await flush();
+      expect(mockPool.txt2img).toHaveBeenCalled();
+
+      await service.cancelTask('task-1', 'user-1');
+      finishGeneration();
+      await flush();
+      await flush();
+
+      expect(mockStorage.uploadImageFromBase64).not.toHaveBeenCalled();
+      expect(mockPrisma.asset.create).not.toHaveBeenCalled();
+      expect(mockPrisma.character.update).not.toHaveBeenCalled();
+      expect(mockStore.updateTaskIfActive).not.toHaveBeenCalledWith(
+        'task-1',
+        expect.objectContaining({ status: 'completed' })
+      );
+      expect(mockPool.release).toHaveBeenCalledWith('sd-1');
+    });
+  });
+
   describe('retryTask', () => {
     it('should retry a failed task', async () => {
       const failed = makeTask({ status: 'failed', error: { retryable: true } });

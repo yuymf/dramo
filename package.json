@@ -13,12 +13,14 @@
     "build": "npm run build -w @dramo/server && npm run build -w @dramo/web",
     "lint": "npm run lint -w @dramo/web && npm run lint -w @dramo/server",
     "test": "npm run test -w @dramo/server",
+    "test:save": "node serve-save-test.mjs",
     "prisma:generate": "npm run prisma:generate -w @dramo/server",
     "prisma:migrate": "npm run prisma:migrate -w @dramo/server",
     "prisma:studio": "npm run prisma:studio -w @dramo/server"
   },
   "devDependencies": {
-    "concurrently": "^9.1.0"
+    "concurrently": "^9.1.0",
+    "esbuild": "0.28.2"
   },
   "engines": {
     "node": ">=20.0.0"

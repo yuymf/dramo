@@ -61,6 +61,8 @@ export function ScreenplayEditor({
   activeNodeId,
   onActiveNodeIdChange,
 }: ScreenplayEditorProps) {
+  const editorRef = useRef<HTMLDivElement>(null);
+  const measured = useRef<{ nodes: ScreenplayNode[]; format: ScreenplayFormat } | null>(null);
   const inputRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
   const [pendingFocusId, setPendingFocusId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -96,16 +98,38 @@ export function ScreenplayEditor({
       el.focus();
       const end = el.value.length;
       el.setSelectionRange(end, end);
-      resizeTextarea(el);
     }
     setPendingFocusId(null);
   }, [pendingFocusId, nodes]);
 
   useLayoutEffect(() => {
-    for (const node of nodes) {
+    const last = measured.current;
+    nodes.forEach((node, index) => {
+      if (last?.format === format && last.nodes[index] === node) return;
       resizeTextarea(inputRefs.current[node.id] ?? null);
-    }
+    });
+    measured.current = { nodes, format };
   }, [nodes, format]);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const resizeAll = () => {
+      for (const el of Object.values(inputRefs.current)) resizeTextarea(el);
+    };
+    let width = editor.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === editor.clientWidth) return;
+      width = editor.clientWidth;
+      resizeAll();
+    });
+    observer.observe(editor);
+    document.fonts.addEventListener("loadingdone", resizeAll);
+    return () => {
+      observer.disconnect();
+      document.fonts.removeEventListener("loadingdone", resizeAll);
+    };
+  }, []);
 
   const updateNode = useCallback(
     (index: number, patch: Partial<ScreenplayNode>) => {
@@ -225,14 +249,14 @@ export function ScreenplayEditor({
 
   if (nodes.length === 0) {
     return (
-      <div className={`sp-editor sp-format-${format}`}>
+      <div ref={editorRef} className={`sp-editor sp-format-${format}`}>
         <p className="sp-empty">还没有节点。按回车开始写。</p>
       </div>
     );
   }
 
   return (
-    <div className={`sp-editor sp-format-${format}`} role="list" aria-label="剧本正文">
+    <div ref={editorRef} className={`sp-editor sp-format-${format}`} role="list" aria-label="剧本正文">
       {nodes.map((node, index) => {
         const isActive = (activeNodeId ?? selectedIds[0]) === node.id;
         const isSelected = selectedIds.includes(node.id);
@@ -276,10 +300,7 @@ export function ScreenplayEditor({
               value={node.text}
               placeholder={placeholderFor(node.type, format)}
               aria-label={NODE_TYPE_LABELS[node.type]}
-              onChange={(event) => {
-                updateNode(index, { text: event.target.value });
-                resizeTextarea(event.target);
-              }}
+              onChange={(event) => updateNode(index, { text: event.target.value })}
               onFocus={() => {
                 if (!selectedIdsRef.current.includes(node.id) || selectedIdsRef.current.length === 0) {
                   selectAt(index, "replace");

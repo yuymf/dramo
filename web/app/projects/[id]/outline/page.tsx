@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { pendingSave, trackSave } from "@/lib/api/pendingSaves";
 import { useParams } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { firstEpisodeId, getOutline, putOutline } from "@/lib/api/planning";
@@ -19,40 +20,35 @@ export default function OutlinePage() {
   const params = useParams<{ id: string }>();
   const projectId = params?.id ?? "";
   const { showToast } = useToast();
-  const [episodeId, setEpisodeId] = useState<string | null>(null);
+  // A new load owns a new object, even when navigating A → B → A.
+  const draft = useRef<{
+    episodeId: string;
+    text: string;
+    dirty: boolean;
+    pending?: Promise<void>;
+    queued: boolean;
+    flushing: boolean;
+  } | null>(null);
   const [markdown, setMarkdown] = useState("");
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const markdownRef = useRef(markdown);
-  const dirtyRef = useRef(dirty);
-  const episodeIdRef = useRef(episodeId);
-  const savingRef = useRef(saving);
-
-  useEffect(() => {
-    markdownRef.current = markdown;
-  }, [markdown]);
-  useEffect(() => {
-    dirtyRef.current = dirty;
-  }, [dirty]);
-  useEffect(() => {
-    episodeIdRef.current = episodeId;
-  }, [episodeId]);
-  useEffect(() => {
-    savingRef.current = saving;
-  }, [saving]);
-
   useEffect(() => {
     if (!projectId) return;
     let cancelled = false;
     async function load() {
       setLoading(true);
+      setSaving(false);
+      setDirty(false);
+      setMarkdown("");
       try {
         const eid = await firstEpisodeId(projectId);
+        await pendingSave(`${projectId}/${eid}/outline`)?.catch(() => {});
+        if (cancelled) return;
         const doc = await getOutline(projectId, eid);
         if (cancelled) return;
-        setEpisodeId(eid);
+        draft.current = { episodeId: eid, text: doc.markdown, dirty: false, queued: false, flushing: false };
         setMarkdown(doc.markdown);
         setDirty(false);
       } catch (err) {
@@ -66,26 +62,46 @@ export default function OutlinePage() {
     void load();
     return () => {
       cancelled = true;
+      draft.current = null;
     };
   }, [projectId, showToast]);
 
-  const persist = useCallback(async () => {
-    if (!episodeId || saving || !dirty) return;
-    setSaving(true);
-    try {
-      const saved = await putOutline(projectId, episodeId, markdown);
-      setMarkdown(saved.markdown);
-      setDirty(false);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "保存大纲失败", "error");
-    } finally {
-      setSaving(false);
+  const persist = useCallback(async (flush = false) => {
+    const doc = draft.current;
+    if (!doc) throw new Error("大纲尚未加载");
+    if (!doc.dirty) return;
+    doc.flushing ||= flush;
+    if (doc.pending) {
+      doc.queued = true;
+      return doc.pending;
     }
-  }, [dirty, episodeId, markdown, projectId, saving, showToast]);
+    setSaving(true);
+    const save = async () => {
+      try {
+        do {
+          doc.queued = false;
+          const sent = doc.text;
+          await putOutline(projectId, doc.episodeId, sent);
+          // The endpoint stores the exact markdown. Never echo it over later input.
+          doc.dirty = doc.text !== sent;
+          if (draft.current === doc) setDirty(doc.dirty);
+        } while (doc.dirty && (doc.queued || doc.flushing));
+      } catch (err) {
+        if (draft.current === doc) showToast(err instanceof Error ? err.message : "保存大纲失败", "error");
+        throw err;
+      } finally {
+        doc.pending = undefined;
+        doc.flushing = false;
+        if (draft.current === doc) setSaving(false);
+      }
+    };
+    doc.pending = trackSave(`${projectId}/${doc.episodeId}/outline`, save());
+    return doc.pending;
+  }, [projectId, showToast]);
 
   const publishScope = useCallback(() => {
     const el = textareaRef.current;
-    const value = el?.value ?? markdownRef.current;
+    const value = el?.value ?? draft.current?.text ?? "";
     const offset = el?.selectionStart ?? 0;
     dispatchOutlineScope(paragraphIndexAtOffset(value, offset));
   }, []);
@@ -95,31 +111,20 @@ export default function OutlinePage() {
     const onRevised = (event: Event) => {
       const detail = (event as CustomEvent<OutlineRevisedDetail>).detail;
       if (!detail || typeof detail.markdown !== "string") return;
+      const doc = draft.current;
+      if (!doc) return;
+      doc.text = detail.markdown;
+      doc.dirty = false;
       setMarkdown(detail.markdown);
       setDirty(false);
     };
     const onFlush = (event: Event) => {
       const detail = (event as CustomEvent<FlushDetail>).detail;
-      const done = detail?.done;
-      void (async () => {
-        try {
-          const eid = episodeIdRef.current;
-          if (eid && dirtyRef.current && !savingRef.current) {
-            setSaving(true);
-            try {
-              const saved = await putOutline(projectId, eid, markdownRef.current);
-              setMarkdown(saved.markdown);
-              setDirty(false);
-            } finally {
-              setSaving(false);
-            }
-          }
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : "保存大纲失败", "error");
-        } finally {
-          done?.();
-        }
-      })();
+      const origin = draft.current;
+      void persist(true).then(
+        () => draft.current === origin ? detail?.done?.() : detail?.fail?.(new Error("已切换大纲")),
+        (error) => detail?.fail?.(error)
+      );
     };
     window.addEventListener(OUTLINE_SCOPE_REQUEST_EVENT, onRequest);
     window.addEventListener(OUTLINE_REVISED_EVENT, onRevised);
@@ -129,7 +134,7 @@ export default function OutlinePage() {
       window.removeEventListener(OUTLINE_REVISED_EVENT, onRevised);
       window.removeEventListener(OUTLINE_FLUSH_EVENT, onFlush);
     };
-  }, [projectId, publishScope, showToast]);
+  }, [persist, publishScope]);
 
   return (
     <div className="h-full flex flex-col bg-[var(--at-bg)] text-[var(--at-text)]">
@@ -151,13 +156,17 @@ export default function OutlinePage() {
         ) : (
           <textarea
             ref={textareaRef}
+            disabled={!draft.current}
             aria-label="大纲正文"
             value={markdown}
             onChange={(e) => {
+              if (!draft.current) return;
+              draft.current.text = e.target.value;
+              draft.current.dirty = true;
               setMarkdown(e.target.value);
               setDirty(true);
             }}
-            onBlur={() => void persist()}
+            onBlur={() => void persist().catch(() => {})}
             onFocus={publishScope}
             onClick={publishScope}
             onKeyUp={publishScope}

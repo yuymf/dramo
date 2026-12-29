@@ -1,5 +1,12 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../lib/db.js';
 import type { ScreenplayNode } from '../types/screenplay.js';
+
+/** Model delegates needed for derivation; works with both the client and a transaction. */
+type DeriveClient = Pick<
+  Prisma.TransactionClient,
+  'location' | 'character' | 'prop' | 'scene' | 'shot'
+>;
 
 /**
  * Leading slug on a scene heading: INT./EXT./内景/外景 (and INT./EXT. combos).
@@ -64,7 +71,8 @@ export function parseCharacterName(text: string): string | null {
 export async function deriveFromNodes(
   projectId: string,
   nodes: ScreenplayNode[],
-  episodeId?: string
+  episodeId?: string,
+  client: DeriveClient = prisma
 ): Promise<void> {
   const locationNames = new Set<string>();
   const characterNames = new Set<string>();
@@ -87,7 +95,7 @@ export async function deriveFromNodes(
 
   for (const name of locationNames) {
     writes.push(
-      prisma.location.upsert({
+      client.location.upsert({
         where: { projectId_name: { projectId, name } },
         create: { projectId, name },
         update: {},
@@ -97,7 +105,7 @@ export async function deriveFromNodes(
 
   for (const name of characterNames) {
     writes.push(
-      prisma.character.upsert({
+      client.character.upsert({
         where: { projectId_name: { projectId, name } },
         create: { projectId, name },
         update: {},
@@ -107,7 +115,7 @@ export async function deriveFromNodes(
 
   for (const name of propNames) {
     writes.push(
-      prisma.prop.upsert({
+      client.prop.upsert({
         where: { projectId_name: { projectId, name } },
         create: { projectId, name },
         update: {},
@@ -120,11 +128,15 @@ export async function deriveFromNodes(
   }
 
   if (episodeId) {
-    await deriveScenes(episodeId, nodes);
+    await deriveScenes(episodeId, nodes, client);
   }
 }
 
-export async function deriveScenes(episodeId: string, nodes: ScreenplayNode[]): Promise<void> {
+export async function deriveScenes(
+  episodeId: string,
+  nodes: ScreenplayNode[],
+  client: DeriveClient = prisma
+): Promise<void> {
   const headings: Array<{ heading: string; locationName: string | null; sortOrder: number }> = [];
   const seen = new Set<string>();
   for (const node of nodes) {
@@ -140,7 +152,7 @@ export async function deriveScenes(episodeId: string, nodes: ScreenplayNode[]): 
   }
 
   for (const item of headings) {
-    await prisma.scene.upsert({
+    await client.scene.upsert({
       where: { episodeId_heading: { episodeId, heading: item.heading } },
       create: {
         episodeId,
@@ -152,13 +164,16 @@ export async function deriveScenes(episodeId: string, nodes: ScreenplayNode[]): 
     });
   }
 
-  if (seen.size === 0) return;
-  const staleScenes = await prisma.scene.findMany({
-    where: { episodeId, heading: { notIn: [...seen] } },
+  // With no headings left, every existing scene is stale — do not early-return.
+  const staleScenes = await client.scene.findMany({
+    where: {
+      episodeId,
+      ...(seen.size > 0 ? { heading: { notIn: [...seen] } } : {}),
+    },
     select: { id: true },
   });
   if (staleScenes.length > 0) {
-    await prisma.shot.updateMany({
+    await client.shot.updateMany({
       where: { sceneId: { in: staleScenes.map((row) => row.id) } },
       data: { stale: true },
     });

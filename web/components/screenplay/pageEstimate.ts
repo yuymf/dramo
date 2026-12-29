@@ -31,13 +31,3 @@ export function estimatePages(nodes: ScreenplayNode[]): PageEstimate {
   const totalPages = Math.max(1, Math.ceil(acc) || 1);
   return { totalPages, pageOfNode, units: acc };
 }
-
-export function pageOfActiveNode(
-  nodes: ScreenplayNode[],
-  activeNodeId: string | null | undefined
-): number {
-  const { pageOfNode } = estimatePages(nodes);
-  const index = nodes.findIndex((node) => node.id === activeNodeId);
-  if (index < 0) return 1;
-  return pageOfNode[index] ?? 1;
-}

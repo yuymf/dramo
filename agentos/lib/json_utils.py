@@ -41,7 +41,7 @@ def safe_parse_json(
     try:
         result = json.loads(cleaned)
     except json.JSONDecodeError as e:
-        logger.warning(f"[safe_parse_json] JSON parse failed: {e}. Input preview: {cleaned[:200]}")
+        logger.warning("[safe_parse_json] JSON parse failed at offset %d (length %d)", e.pos, len(cleaned))
         if fallback is None and expected_type == list:
             return []
         if fallback is None and expected_type == dict:

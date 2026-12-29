@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { pendingSave, trackSave } from "@/lib/api/pendingSaves";
 import { api } from "@/lib/api/client";
 import { derivedEntitiesChangedEvent } from "@/components/entities/scope";
 import {
@@ -43,6 +45,9 @@ interface UseScreenplayDocResult {
   status: SaveStatus;
   error: string | null;
   ready: boolean;
+  retry: () => void;
+  pendingLeave: string | null;
+  cancelLeave: () => void;
   setCover: (cover: Cover) => void;
   setNodes: (nodes: ScreenplayNode[]) => void;
   setTitle: (title: string) => void;
@@ -79,6 +84,8 @@ function normalizeNodes(nodes: ScreenplayNode[] | null | undefined): ScreenplayN
   return [createNode("action")];
 }
 
+type Content = Pick<ScreenplayDoc, "title" | "cover" | "nodes">;
+
 export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDocResult {
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [episodeId, setEpisodeId] = useState<string | null>(null);
@@ -90,70 +97,113 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
   const [error, setError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [updatedAt, setUpdatedAt] = useState("");
+  // In-memory only: the target of an editor-controllable link click whose
+  // unconfirmed draft must be saved through the normal path before leaving.
+  const [pendingLeave, setPendingLeave] = useState<string | null>(null);
+  const leaveRef = useRef<{ href: string } | null>(null);
+  const router = useRouter();
 
-  const hydratedRef = useRef(false);
-  const dirtyRef = useRef(false);
-  const payloadRef = useRef({ title, cover, nodes, episodeId, projectId, updatedAt });
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draft = useRef<{
+    projectId: string;
+    episodeId: string;
+    path: string;
+    updatedAt: string;
+    revision: number;
+    content: Content;
+    flushing: boolean;
+    timer?: ReturnType<typeof setTimeout>;
+    dirty: boolean;
+    // In-memory only: true until this document's current edit is confirmed
+    // saved. Drives the native beforeunload prompt; never persisted anywhere.
+    unsaved: boolean;
+    pageHideSent?: boolean;
+    pageHideSaved?: boolean;
+    pageHideFailed?: boolean;
+    pageHidePending?: Promise<void>;
+    pending?: Promise<{ updatedAt: string }>;
+  } | null>(null);
 
-  payloadRef.current = { title, cover, nodes, episodeId, projectId, updatedAt };
+  const putNow = useCallback(async (flush = false) => {
+    const doc = draft.current;
+    if (!doc) throw new Error("剧本尚未加载");
+    if (!doc.pending && !doc.dirty) return { updatedAt: doc.updatedAt };
+    clearTimeout(doc.timer);
+    doc.timer = undefined;
+    doc.flushing ||= flush;
+    if (doc.pending) return doc.pending;
 
-  const putNow = useCallback(async (): Promise<{ updatedAt?: string }> => {
-    const current = payloadRef.current;
-    if (!current.projectId || !current.episodeId || !hydratedRef.current) {
-      return { updatedAt: current.updatedAt || undefined };
-    }
-    if (!dirtyRef.current) {
-      return { updatedAt: current.updatedAt || undefined };
-    }
-    dirtyRef.current = false;
-    setStatus("saving");
-    try {
-      const saved = await api<ScreenplayDoc>(
-        `/api/projects/${current.projectId}/episodes/${current.episodeId}/screenplay`,
-        {
-          method: "PUT",
-          body: {
-            title: current.title,
-            cover: current.cover,
-            nodes: current.nodes,
-            baseUpdatedAt: current.updatedAt,
-          },
-          noCache: true,
+    const save = async () => {
+      // A revision event bumps the sequence; a response from an earlier
+      // sequence must not write its old version back into the local doc.
+      const revision = doc.revision;
+      const ignoreStale = () => {
+        if (doc.dirty && doc.timer === undefined && draft.current === doc) {
+          doc.timer = setTimeout(() => { void putNow().catch(() => {}); }, DEBOUNCE_MS);
         }
-      );
-      if (saved.updatedAt) {
-        setUpdatedAt(saved.updatedAt);
-        payloadRef.current = { ...payloadRef.current, updatedAt: saved.updatedAt };
+        return { updatedAt: doc.updatedAt };
+      };
+      try {
+        while (doc.dirty && doc.timer === undefined) {
+          doc.dirty = false;
+          if (draft.current === doc) setStatus("saving");
+          const saved = await api<ScreenplayDoc>(doc.path, {
+            method: "PUT",
+            body: { ...doc.content, baseUpdatedAt: doc.updatedAt },
+            noCache: true,
+          });
+          if (doc.revision !== revision) return ignoreStale();
+          if (!saved.updatedAt) throw new Error("保存未返回版本，请重新加载");
+          doc.updatedAt = saved.updatedAt;
+          if (draft.current === doc) {
+            setUpdatedAt(doc.updatedAt);
+            window.dispatchEvent(new CustomEvent(derivedEntitiesChangedEvent, { detail: { projectId: doc.projectId } }));
+          }
+        }
+        if (draft.current === doc) {
+          // Only a 2xx with a version for this draft's latest content clears
+          // the prompt. A stale revision, a newer edit or another document
+          // cannot clear it.
+          if (!doc.dirty && doc.revision === revision) doc.unsaved = false;
+          setStatus(doc.dirty ? "dirty" : "saved");
+          setError(null);
+        }
+        return { updatedAt: doc.updatedAt };
+      } catch (err) {
+        if (doc.revision !== revision) return ignoreStale();
+        doc.dirty = true;
+        doc.unsaved = true;
+        if (draft.current === doc) {
+          setStatus("error");
+          setError(err instanceof Error ? err.message : "保存失败");
+        }
+        throw err;
+      } finally {
+        doc.pending = undefined;
+        doc.flushing = false;
       }
-      setStatus("saved");
-      setError(null);
-      window.dispatchEvent(new CustomEvent(derivedEntitiesChangedEvent, { detail: { projectId: current.projectId } }));
-      return { updatedAt: saved.updatedAt || current.updatedAt || undefined };
-    } catch (err) {
-      dirtyRef.current = true;
-      setStatus("error");
-      setError(err instanceof Error ? err.message : "保存失败");
-      return { updatedAt: current.updatedAt || undefined };
-    }
+    };
+    doc.pending = trackSave(doc.path, save());
+    return doc.pending;
   }, []);
 
-  const scheduleSave = useCallback(() => {
-    if (!hydratedRef.current) return;
-    dirtyRef.current = true;
+  const scheduleSave = useCallback((patch: Partial<Content>) => {
+    const doc = draft.current;
+    if (!doc) return;
+    doc.content = { ...doc.content, ...patch };
+    doc.dirty = true;
+    doc.unsaved = true;
     setStatus("dirty");
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      void putNow();
-    }, DEBOUNCE_MS);
+    clearTimeout(doc.timer);
+    if (!doc.flushing) {
+      doc.timer = setTimeout(() => {
+        void putNow().catch(() => {});
+      }, DEBOUNCE_MS);
+    }
   }, [putNow]);
 
   useEffect(() => {
     let cancelled = false;
-    hydratedRef.current = false;
-    dirtyRef.current = false;
     setReady(false);
-    if (timerRef.current) clearTimeout(timerRef.current);
 
     async function load() {
       if (!projectId) {
@@ -173,9 +223,12 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
         if (!eid) {
           throw new Error("项目还没有集数");
         }
+        const path = `/api/projects/${projectId}/episodes/${eid}/screenplay`;
+        await pendingSave(path)?.catch(() => {});
+        if (cancelled) return;
         const docRes = unwrap(
           await api<ScreenplayDoc | { data: ScreenplayDoc }>(
-            `/api/projects/${projectId}/episodes/${eid}/screenplay`,
+            path,
             { noCache: true }
           )
         );
@@ -183,12 +236,17 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
         setProject(projectRes);
         setEpisodeId(eid);
         setFormat(projectRes.format ?? docRes.format ?? "hollywood");
-        setTitleState(docRes.title || projectRes.name || "");
-        setCoverState(normalizeCover(docRes.cover));
-        setNodesState(normalizeNodes(docRes.nodes));
-        setUpdatedAt(docRes.updatedAt || "");
+        const content = {
+          title: docRes.title || projectRes.name || "",
+          cover: normalizeCover(docRes.cover),
+          nodes: normalizeNodes(docRes.nodes),
+        };
+        draft.current = { projectId, episodeId: eid, path, content, updatedAt: docRes.updatedAt || "", revision: 0, dirty: false, unsaved: false, flushing: false };
+        setTitleState(content.title);
+        setCoverState(content.cover);
+        setNodesState(content.nodes);
+        setUpdatedAt(draft.current.updatedAt);
         setStatus("idle");
-        hydratedRef.current = true;
         setReady(true);
       } catch (err) {
         if (cancelled) return;
@@ -200,40 +258,49 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
     void load();
     return () => {
       cancelled = true;
-      if (timerRef.current) clearTimeout(timerRef.current);
-      if (hydratedRef.current && dirtyRef.current) {
-        void putNow();
-      }
+      const closing = draft.current;
+      // A full unload already sent the best-effort keepalive copy; do not
+      // start a second write from the same draft.
+      if (closing?.dirty && !closing.pageHideSent) void putNow(true).catch(() => {});
+      draft.current = null;
     };
   }, [projectId, putNow]);
 
   useEffect(() => {
     const onFlush = (event: Event) => {
       const detail = (event as CustomEvent<ScreenplayFlushDetail>).detail;
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-      void putNow().then((info) => {
-        detail?.done?.(info);
-      });
+      const origin = draft.current;
+      void putNow(true).then(
+        info => draft.current === origin ? detail?.done?.(info) : detail?.fail?.(new Error("已切换剧本")),
+        error => detail?.fail?.(error)
+      );
     };
 
     const onRevised = (event: Event) => {
       const doc = (event as CustomEvent<ScreenplayDoc>).detail;
       if (!doc || typeof doc !== "object") return;
-      const current = payloadRef.current;
+      const current = draft.current;
+      if (!current) return;
       if (doc.episodeId && current.episodeId && doc.episodeId !== current.episodeId) {
         return;
       }
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-      dirtyRef.current = false;
-      if (doc.title) setTitleState(doc.title);
-      setCoverState(normalizeCover(doc.cover));
-      setNodesState(normalizeNodes(doc.nodes));
+      clearTimeout(current.timer);
+      current.timer = undefined;
+      current.dirty = false;
+      current.unsaved = false;
+      current.pageHideFailed = false;
+      current.pageHideSaved = false;
+      current.revision += 1;
+      current.flushing = false;
+      current.content = {
+        title: doc.title || current.content.title,
+        cover: normalizeCover(doc.cover),
+        nodes: normalizeNodes(doc.nodes),
+      };
+      current.updatedAt = doc.updatedAt || current.updatedAt;
+      setTitleState(current.content.title);
+      setCoverState(current.content.cover);
+      setNodesState(current.content.nodes);
       if (doc.format) setFormat(doc.format);
       if (doc.updatedAt) setUpdatedAt(doc.updatedAt);
       setStatus("saved");
@@ -241,11 +308,103 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
       window.dispatchEvent(new CustomEvent(derivedEntitiesChangedEvent, { detail: { projectId: current.projectId } }));
     };
 
+    // React cleanup does not run on a full reload/navigation. The native
+    // prompt is the user's chance to stay and retry; the flag lives on this
+    // draft only, so an old response, a 409 or another document cannot clear it.
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const current = draft.current;
+      if (!current?.unsaved) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+
+    // Best-effort unload send on the existing save route (same body shape,
+    // same conditional write). Never clear dirty before a 2xx with a version;
+    // a failure stays visible and retryable after a bfcache restore.
+    const onPageHide = (event: PageTransitionEvent) => {
+      const current = draft.current;
+      if (!current || (!current.dirty && !current.pending)) return;
+      clearTimeout(current.timer);
+      current.timer = undefined;
+      current.flushing = false;
+      if (event.persisted || current.pageHideSent) return;
+      current.pageHideSent = true;
+      current.pageHidePending = fetch(current.path, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...current.content, baseUpdatedAt: current.updatedAt }),
+        cache: 'no-store',
+        credentials: 'include',
+        keepalive: true,
+      }).then(async (res) => {
+        if (!res.ok) {
+          current.pageHideFailed = true;
+          console.warn('[dramo] 离页保存失败', res.status);
+          return;
+        }
+        const saved = await res.json().catch(() => null);
+        if (!saved?.updatedAt) {
+          current.pageHideFailed = true;
+          console.warn('[dramo] 离页保存未返回版本');
+          return;
+        }
+        current.updatedAt = saved.updatedAt;
+        current.pageHideSaved = true;
+      }, (err) => {
+        current.pageHideFailed = true;
+        console.warn('[dramo] 离页保存失败，返回页面后可手动重试', err);
+      });
+    };
+
+    const applyRestore = (current: NonNullable<typeof draft.current>) => {
+      if (!current.unsaved && !current.dirty) return;
+      if (current.pageHideSaved) {
+        current.dirty = false;
+        current.unsaved = false;
+        setStatus('saved');
+        setError(null);
+        return;
+      }
+      current.dirty = true;
+      current.unsaved = true;
+      if (current.pageHideFailed) {
+        setStatus('error');
+        setError('离页保存失败，请手动重试');
+      } else {
+        setStatus('dirty');
+        setError(null);
+      }
+      if (!current.pending && current.timer === undefined) {
+        current.timer = setTimeout(() => { void putNow().catch(() => {}); }, DEBOUNCE_MS);
+      }
+    };
+
+    // bfcache restore: the in-memory draft came back. Keep the prompt armed
+    // and retry through the normal save path (not limited by keepalive quota).
+    // A best-effort send may still be in flight: decide after it settles.
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      const current = draft.current;
+      if (!current) return;
+      current.pageHideSent = false;
+      if (current.pageHidePending) {
+        void current.pageHidePending.then(() => { current.pageHidePending = undefined; if (draft.current === current) applyRestore(current); });
+        return;
+      }
+      applyRestore(current);
+    };
+
     window.addEventListener(SCREENPLAY_FLUSH_EVENT, onFlush);
     window.addEventListener(SCREENPLAY_REVISED_EVENT, onRevised);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
     return () => {
       window.removeEventListener(SCREENPLAY_FLUSH_EVENT, onFlush);
       window.removeEventListener(SCREENPLAY_REVISED_EVENT, onRevised);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
     };
   }, [putNow]);
 
@@ -255,7 +414,7 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
       if (next.title && next.title !== title) {
         setTitleState(next.title);
       }
-      scheduleSave();
+      scheduleSave({ cover: next, ...(next.title ? { title: next.title } : {}) });
     },
     [scheduleSave, title]
   );
@@ -264,7 +423,7 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
     (next: ScreenplayNode[]) => {
       const nodes = next.length > 0 ? next : [createNode("action")];
       setNodesState(nodes);
-      scheduleSave();
+      scheduleSave({ nodes });
     },
     [scheduleSave]
   );
@@ -272,11 +431,88 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
   const setTitle = useCallback(
     (next: string) => {
       setTitleState(next);
-      setCoverState((prev) => (prev.title === next ? prev : { ...prev, title: next }));
-      scheduleSave();
+      const nextCover = { ...(draft.current?.content.cover ?? EMPTY_COVER), title: next };
+      setCoverState(nextCover);
+      scheduleSave({ title: next, cover: nextCover });
     },
     [scheduleSave]
   );
+
+  // Manual retry always goes through putNow/api(), so it sends the current
+  // draft's latest content and is not limited by the keepalive quota.
+  // After a normal-path save is confirmed for this draft, go to the original
+  // target exactly once. A cancel, a newer edit, a stale document or a failed
+  // save (status/error already set by putNow) leaves the page untouched.
+  const settleLeave = useCallback((doc: NonNullable<typeof draft.current>, entry: { href: string }, save: Promise<{ updatedAt: string }>) => {
+    void save.then(() => {
+      const current = draft.current;
+      if (leaveRef.current !== entry || current !== doc || current.unsaved || current.dirty || current.pending) return;
+      leaveRef.current = null;
+      setPendingLeave(null);
+      router.push(entry.href);
+    }, () => { /* failure stays on the page with the visible retry/cancel UI */ });
+  }, [router]);
+
+  const requestLeave = useCallback((href: string) => {
+    const doc = draft.current;
+    if (!doc?.unsaved || leaveRef.current) return;
+    const entry = { href };
+    leaveRef.current = entry;
+    setPendingLeave(href);
+    settleLeave(doc, entry, putNow(true));
+  }, [putNow, settleLeave]);
+
+  const cancelLeave = useCallback(() => {
+    leaveRef.current = null;
+    setPendingLeave(null);
+  }, []);
+
+  // Only editor-controllable, same-origin link clicks are taken over. Browser
+  // refresh/close/address-bar/crash stay on the native beforeunload prompt.
+  useEffect(() => {
+    const onClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const anchor = target?.closest("a[href]") as HTMLAnchorElement | null;
+      if (!anchor || anchor.hasAttribute("download") || (anchor.target && anchor.target !== "_self")) return;
+      const raw = anchor.getAttribute("href");
+      if (!raw || raw.startsWith("#") || /^(mailto:|tel:|javascript:|data:|blob:)/i.test(raw)) return;
+      let url: URL;
+      try { url = new URL(anchor.href, window.location.href); } catch { return; }
+      if (url.origin !== window.location.origin || (url.protocol !== "http:" && url.protocol !== "https:")) return;
+      if (url.pathname === window.location.pathname && url.search === window.location.search) return;
+      const doc = draft.current;
+      if (!doc?.unsaved) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (leaveRef.current) return; // already being handled: never navigate twice
+      requestLeave(url.pathname + url.search + url.hash);
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [requestLeave]);
+
+  const retry = useCallback(() => {
+    const doc = draft.current;
+    if (!doc) return;
+    doc.pageHideSent = false;
+    doc.pageHideSaved = false;
+    doc.pageHideFailed = false;
+    doc.pageHidePending = undefined;
+    clearTimeout(doc.timer);
+    doc.timer = undefined;
+    // While a write is in flight, putNow returns that same promise. Do not
+    // re-mark dirty: repeated clicks must not queue a second identical write.
+    if (!doc.pending) {
+      doc.dirty = true;
+      doc.unsaved = true;
+      doc.flushing = false;
+    }
+    const save = putNow(true);
+    const entry = leaveRef.current;
+    if (entry) settleLeave(doc, entry, save);
+    else void save.catch(() => {});
+  }, [putNow, settleLeave]);
 
   return {
     project,
@@ -297,6 +533,9 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
     status,
     error,
     ready,
+    retry,
+    pendingLeave,
+    cancelLeave,
     setCover,
     setNodes,
     setTitle,

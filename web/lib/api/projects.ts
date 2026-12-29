@@ -62,7 +62,7 @@ export async function createProject(
 
 export async function getProject(projectId: string): Promise<Project> {
   return api<Project>(`/api/projects/${projectId}`, {
-    cacheTtlMs: 5000, // Cache for 5 seconds
+    noCache: true,
   });
 }
 
