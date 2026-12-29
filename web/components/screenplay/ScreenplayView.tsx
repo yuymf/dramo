@@ -15,7 +15,7 @@ import "./screenplay.css";
 export function ScreenplayView() {
   const params = useParams<{ id: string }>();
   const projectId = params?.id;
-  const { format, nodes, status, error, ready, setNodes, doc, episodeId } = useScreenplayDoc(projectId);
+  const { format, nodes, status, error, ready, retry, pendingLeave, cancelLeave, setNodes, doc, episodeId } = useScreenplayDoc(projectId);
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
   const [notes, setNotes] = useState<DoctorNote[] | null>(null);
   const [suggesting, setSuggesting] = useState(false);
@@ -121,7 +121,24 @@ export function ScreenplayView() {
           <span className="sp-toolbar-meta">{formatLabel(format)}</span>
         </div>
         <div className="sp-toolbar-actions">
-          <span className="sp-save-status">{saveStatusLabel(status)}</span>
+          <span className="sp-save-status" title={error ?? undefined} aria-live="polite">
+            {saveStatusLabel(status)}{error ? ` · ${error}` : ""}
+          </span>
+          {pendingLeave && (
+            <span className="sp-leave-status" role="status">
+              {status === "error" ? "离开前保存失败：可重试或取消离开" : "正在保存后离开…"}
+            </span>
+          )}
+          {status === "error" && (
+            <Button type="button" size="sm" variant="outline" aria-label="重试保存" title="重试保存当前文档最新内容" onClick={() => retry()}>
+              重试
+            </Button>
+          )}
+          {pendingLeave && (
+            <Button type="button" size="sm" variant="outline" aria-label="取消离开" title="留在页面继续编辑" onClick={() => cancelLeave()}>
+              取消离开
+            </Button>
+          )}
           <Button type="button" size="sm" variant="outline" onClick={() => void runDoctor()}>
             剧本医生
           </Button>

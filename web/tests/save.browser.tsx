@@ -1,3 +1,7 @@
+declare global {
+  interface Window { __routerPush?: string | null }
+}
+
 // Run npm run test:save from the repository root, then open the loopback URL.
 // Real React pages + API client, only navigation and HTTP are stubbed.
 import { useScreenplayDoc } from "@/components/screenplay/useScreenplayDoc";
@@ -23,7 +27,7 @@ const paint = () => new Promise<void>(resolve => requestAnimationFrame(() => req
 async function until(predicate: () => boolean) {
   const deadline = performance.now() + 3000;
   while (!predicate()) {
-    check(performance.now() < deadline, "页面状态未就绪");
+    check(performance.now() < deadline, "页面状态未就绪@" + (output.dataset.stage || "?"));
     await paint();
   }
 }
@@ -158,7 +162,306 @@ function Body() {
     <textarea value={doc.nodes[0].text}
       onChange={e => doc.setNodes([{ ...doc.nodes[0], text: e.target.value }])} />
     <code>{doc.status}/{doc.doc.updatedAt}</code>
+    <button type="button" onClick={() => doc.retry()}>重试保存</button>
+    {doc.pendingLeave && <span className="leave-status">{doc.pendingLeave}</span>}
+    {doc.pendingLeave && <button type="button" aria-label="取消离开" onClick={() => doc.cancelLeave()}>取消离开</button>}
   </> : null;
+}
+
+// Editor-controllable link clicks: intercept only when this draft has an
+// unconfirmed edit, save through the normal path, then navigate once.
+type LeaveMode = "save-then-go" | "cancel-late-response" | "failure-retry" | "cancel-after-failure" | "guards" | "no-duplicate" | "conflict" | "newer-edit" | "clean-state";
+
+async function leaveCase(mode: LeaveMode) {
+  const state: Record<string, string> = { P: "P0" };
+  let version = 1;
+  const versionOf = () => "P-" + version;
+  const writes: { text: string; base: string; done: boolean; finish: (status?: number) => void }[] = [];
+  window.fetch = async (url, init) => {
+    const [, id, , resource] = String(url).match(/^\/api\/projects\/(\w+)(?:\/episodes\/(\w+)\/(\w+))?$/)!;
+    if (!resource) return Response.json({ id, name: id, episodes: [{ id: "e" + id }] });
+    if (init?.method !== "PUT") return Response.json({
+      episodeId: "e" + id, title: "", format: "hollywood",
+      cover: { title: "", author: "", contact: "", draftDate: "" },
+      nodes: [{ id: "n", type: "action", text: state[id] }], updatedAt: versionOf(),
+    });
+    const data = JSON.parse(String(init.body));
+    return new Promise(resolve => {
+      const w = { text: data.nodes[0].text, base: data.baseUpdatedAt, done: false, finish(status = 200) {
+        if (w.done) return;
+        w.done = true;
+        if (status !== 200 || data.baseUpdatedAt !== versionOf()) {
+          return resolve(Response.json({ error: { message: status === 409 ? "剧本已变化，请重新加载" : "模拟失败" } }, { status }));
+        }
+        state[id] = w.text; version++;
+        resolve(Response.json({ ...data, updatedAt: versionOf() }));
+      } };
+      writes.push(w);
+    });
+  };
+  const cleanup = () => { flushSync(() => root.render(null)); for (const w of writes) if (!w.done) w.finish(); };
+  const mount = () => { window.__routerPush = null; location.hash = "P"; flushSync(() => root.render(<Body key="L" />)); };
+  const prompt = () => { const e = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; };
+  const push = () => window.__routerPush ?? null;
+  const link = (href: string, opts: { target?: string; download?: boolean; meta?: boolean; ctrl?: boolean; shift?: boolean; alt?: boolean; button?: number; prevented?: boolean } = {}) => {
+    const a = document.createElement("a");
+    a.href = href; a.textContent = "离开";
+    if (opts.target) a.target = opts.target;
+    if (opts.download) a.setAttribute("download", "x");
+    app.appendChild(a);
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true, button: opts.button ?? 0,
+      metaKey: !!opts.meta, ctrlKey: !!opts.ctrl, shiftKey: !!opts.shift, altKey: !!opts.alt });
+    if (opts.prevented) ev.preventDefault();
+    // Recorder runs after the app's capture listener (registered at mount):
+    // it observes whether the app took over, and always cancels browser
+    // navigation so the offline harness stays on this page in both trees.
+    let captured = false;
+    const preInitially = ev.defaultPrevented;
+    const recorder = (e: Event) => { captured = e.defaultPrevented && !preInitially; e.preventDefault(); };
+    document.addEventListener("click", recorder, true);
+    a.dispatchEvent(ev);
+    document.removeEventListener("click", recorder, true);
+    a.remove();
+    return captured;
+  };
+  const cancel = () => flushSync(() => app.querySelector<HTMLButtonElement>('[aria-label="取消离开"]')!.click());
+  const retry = () => flushSync(() => app.querySelector<HTMLButtonElement>("button")!.click());
+  const status = () => app.querySelector("code")?.textContent;
+  try {
+    mount();
+    await until(() => field()?.value === "P0");
+    if (mode === "guards") {
+      edit("P1");
+      check(!link("/projects", { target: "_blank" }), "误拦新标签");
+      check(!link("/projects", { meta: true }), "误拦 meta 修饰键");
+      check(!link("/projects", { ctrl: true }), "误拦 ctrl 修饰键");
+      check(!link("/projects", { shift: true }), "误拦 shift 修饰键");
+      check(!link("/projects", { alt: true }), "误拦 alt 修饰键");
+      check(!link("/projects", { button: 1 }), "误拦非主键");
+      check(!link("/projects", { download: true }), "误拦下载");
+      check(!link("#anchor"), "误拦同页锚点");
+      check(!link("https://example.com/x"), "误拦外站");
+      check(!link("mailto:a@example.com"), "误拦 mailto");
+      check(!link("/projects", { prevented: true }), "误拦已处理事件");
+      check(push() === null && writes.length === 0, "守卫路径产生写入或导航");
+      return;
+    }
+    if (mode === "clean-state") {
+      check(!link("/projects"), "干净状态误拦");
+      check(push() === null && writes.length === 0, "干净状态产生写入或导航");
+      check(!prompt(), "干净状态误挂提醒");
+      return;
+    }
+    edit("L1");
+    const intercepted = link("/projects");
+    check(intercepted, "有未确认编辑的链接未被接管");
+    await paint();
+    check(!!app.querySelector(".leave-status") && !!app.querySelector('[aria-label="取消离开"]'), "离开前提示或取消离开不可见");
+    await until(() => writes.length === 1);
+    if (mode === "save-then-go") {
+      writes[0].finish();
+      await paint();
+      check(push() === "/projects" && !prompt(), "保存确认后未安全前往原目标一次");
+      check(state.P === "L1" && status() === "saved/P-2", "未保存最新内容");
+      return;
+    }
+    if (mode === "cancel-late-response") {
+      cancel();
+      writes[0].finish();
+      await paint();
+      check(push() === null, "取消后迟到响应仍跳走");
+      check(!app.querySelector(".leave-status"), "取消后提示未清除");
+      return;
+    }
+    if (mode === "failure-retry") {
+      writes[0].finish(503);
+      await paint();
+      check(push() === null && status() === "error/P-1", "失败后误跳或状态错误");
+      await until(() => !!app.querySelector("button"));
+      check(!!app.querySelector("button") && !!app.querySelector('[aria-label="取消离开"]'), "重试或取消离开不可见");
+      retry();
+      await until(() => writes.length === 2);
+      writes[1].finish();
+      await paint();
+      check(push() === "/projects" && writes.length === 2 && !prompt(), "重试未走正常路径或未导航一次");
+      check(state.P === "L1", "重试内容错误");
+      return;
+    }
+    if (mode === "cancel-after-failure") {
+      writes[0].finish(503);
+      await paint();
+      cancel();
+      retry();
+      await until(() => writes.length === 2);
+      writes[1].finish();
+      await paint();
+      check(push() === null, "取消离开后重试仍跳走");
+      return;
+    }
+    if (mode === "no-duplicate") {
+      link("/projects");
+      link("/projects");
+      check(writes.length === 1, "重复点击产生重叠写入");
+      writes[0].finish();
+      await paint();
+      check(push() === "/projects", "重复点击未导航一次");
+      return;
+    }
+    if (mode === "conflict") {
+      writes[0].finish(409);
+      await paint();
+      check(push() === null && status() === "error/P-1" && state.P === "P0", "409 误清或强制覆盖");
+      retry();
+      await until(() => writes.length === 2);
+      writes[1].finish(409);
+      await paint();
+      check(push() === null && prompt(), "409 后跳走或误清提醒");
+      cancel();
+      return;
+    }
+    if (mode === "newer-edit") {
+      edit("L2");
+      writes[0].finish();
+      await until(() => writes.length === 2);
+      check(writes[1].text === "L2", "在途再编辑未写最新内容");
+      writes[1].finish();
+      await paint();
+      check(push() === "/projects" && state.P === "L2" && !prompt(), "旧响应误清新编辑或重复导航");
+      return;
+    }
+  } finally {
+    cleanup();
+    await paint();
+  }
+}
+
+// Native beforeunload / prompt + retry regressions. In-memory flags only:
+// no draft storage, no queue, no new persistence.
+type PromptMode = "armed" | "cancel-retry" | "stale" | "conflict" | "crossdoc" | "bfcache" | "repeat" | "latesuccess";
+
+async function promptCase(mode: PromptMode) {
+  const state: Record<string, string> = { P: "P0", Q: "Q0" };
+  const versions: Record<string, number> = { P: 1, Q: 1 };
+  const version = (id: string) => id + "-" + versions[id];
+  const writes: { id: string; text: string; base: string; done: boolean; finish: (status?: number) => void }[] = [];
+  window.fetch = async (url, init) => {
+    const [, id, , resource] = String(url).match(/^\/api\/projects\/(\w+)(?:\/episodes\/(\w+)\/(\w+))?$/)!;
+    if (!resource) return Response.json({ id, name: id, episodes: [{ id: "e" + id }] });
+    if (init?.method !== "PUT") return Response.json({
+      episodeId: "e" + id, title: "", format: "hollywood",
+      cover: { title: "", author: "", contact: "", draftDate: "" },
+      nodes: [{ id: "n", type: "action", text: state[id] }], updatedAt: version(id),
+    });
+    const data = JSON.parse(String(init.body));
+    const text = data.nodes[0].text;
+    return new Promise(resolve => {
+      const w = { id, text, base: data.baseUpdatedAt, done: false, finish(status = 200) {
+        if (w.done) return;
+        w.done = true;
+        if (status !== 200 || data.baseUpdatedAt !== version(id)) {
+          return resolve(Response.json({ error: { message: status === 409 ? "剧本已变化，请重新加载" : "模拟失败" } }, { status }));
+        }
+        state[id] = text; versions[id]++;
+        resolve(Response.json({ ...data, updatedAt: version(id) }));
+      } };
+      writes.push(w);
+    });
+  };
+  // Every case leaves no in-flight write behind (pendingSave gates the next load).
+  const cleanup = () => {
+    flushSync(() => root.render(null));
+    for (const w of writes) if (!w.done) w.finish();
+  };
+  const mount = (id = "P") => { location.hash = id; flushSync(() => root.render(<Body key={id} />)); };
+  const prompt = () => { const e = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; };
+  const retry = () => flushSync(() => app.querySelector<HTMLButtonElement>("button")!.click());
+  const status = () => app.querySelector("code")?.textContent;
+  const stage = (s: string) => { output.dataset.stage = mode + ":" + s; };
+  try {
+    stage("mount");
+    mount();
+    await until(() => field()?.value === "P0");
+    stage("loaded");
+    check(!prompt(), "干净状态不应提示");
+    edit("P1");
+    check(prompt(), "防抖期未提示");
+    if (mode === "bfcache") {
+      stage("bfcache-start");
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      await paint();
+      check(writes.length === 0, "bfcache 页隐不该发 keepalive");
+      check(prompt(), "bfcache 恢复未提示");
+      retry();
+      await until(() => writes.length === 1);
+      stage("bfcache-retry");
+      check(writes[0].text === "P1" && writes[0].base === "P-1", "重试未走正常保存路径");
+      check(prompt(), "重试在途误清提醒");
+      writes[0].finish();
+      await paint();
+      check(!prompt() && state.P === "P1" && status() === "saved/P-2", "bfcache 重试失败");
+      return;
+    }
+    await until(() => writes.length === 1);
+    stage("first-write");
+    if (mode === "armed") {
+      check(prompt(), "请求在途未提示");
+      writes[0].finish();
+      await paint();
+      check(!prompt() && status() === "saved/P-2", "未确认成功却解除提醒");
+      check(state.P === "P1" && field().value === "P1", "正文未落库");
+      return;
+    }
+    if (mode === "latesuccess") {
+      writes[0].finish();
+      await paint();
+      check(!prompt(), "成功后仍有提示");
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false }));
+      await paint();
+      check(writes.length === 1 && !prompt(), "干净状态重复发送或提示");
+      return;
+    }
+    if (mode === "crossdoc") {
+      mount("Q");
+      await until(() => field()?.value === "Q0");
+      check(!prompt(), "跨文档误提示");
+      writes[0].finish();
+      await paint();
+      check(state.P === "P1" && state.Q === "Q0", "跨文档写错");
+      return;
+    }
+    if (mode === "stale") {
+      edit("P2");
+      writes[0].finish();
+      await until(() => writes.length === 2);
+      check(prompt(), "旧响应误清提醒");
+      check(writes[1].text === "P2", "更新的编辑未发送");
+      writes[1].finish();
+      await paint();
+      check(!prompt() && state.P === "P2" && status() === "saved/P-3", "旧响应覆盖或提醒未清");
+      return;
+    }
+    const failStatus = mode === "conflict" ? 409 : 503;
+    writes[0].finish(failStatus);
+    await paint();
+    check(prompt() && status() === "error/P-1", "失败未可见或未提示");
+    check(state.P === "P0", "失败强制覆盖");
+    if (mode === "cancel-retry") edit("P2");
+    if (mode === "repeat") { retry(); retry(); retry(); }
+    else retry();
+    await until(() => writes.length === 2);
+    stage("retry-write");
+    check(writes.length === 2, "重复点击重复提交");
+    check(prompt(), "重试在途误清提醒");
+    check(writes[1].text === (mode === "cancel-retry" ? "P2" : "P1"), "重试未用最新内容");
+    writes[1].finish();
+    await paint();
+    check(!prompt() && status() === "saved/P-2", "重试成功未立即解除提醒");
+    check(state.P === (mode === "cancel-retry" ? "P2" : "P1"), "重试未落库");
+  } finally {
+    cleanup();
+    await paint();
+  }
 }
 
 async function noUUID() {
@@ -470,6 +773,10 @@ async function run() {
     if (kind === "正文") modes.push("flush", "retry", "timeout", "auto", "switch");
     for (const mode of modes) await verify(kind + " / " + mode, () => roundTrip(kind, mode));
   }
+  const promptModes: PromptMode[] = ["armed", "cancel-retry", "stale", "conflict", "crossdoc", "bfcache", "repeat", "latesuccess"];
+  for (const mode of promptModes) await verify("提示 / " + mode, () => promptCase(mode));
+  const leaveModes: LeaveMode[] = ["save-then-go", "cancel-late-response", "failure-retry", "cancel-after-failure", "guards", "no-duplicate", "conflict", "newer-edit", "clean-state"];
+  for (const mode of leaveModes) await verify("离页 / " + mode, () => leaveCase(mode));
   flushSync(() => root.render(null));
   output.dataset.failures = String(failures);
 }

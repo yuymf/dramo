@@ -11,7 +11,7 @@ const bundle = await build({
     setup(api) {
       api.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "params", namespace: "fixture" }));
       api.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
-        contents: "export const useParams = () => ({ id: location.hash.slice(1) })",
+        contents: "export const useParams = () => ({ id: location.hash.slice(1) }); export const useRouter = () => ({ push: (href) => { window.__routerPush = href; } });",
       }));
     },
   }],
