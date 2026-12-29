@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { pendingSave, trackSave } from "@/lib/api/pendingSaves";
 import { api } from "@/lib/api/client";
 import { derivedEntitiesChangedEvent } from "@/components/entities/scope";
 import {
@@ -79,6 +80,8 @@ function normalizeNodes(nodes: ScreenplayNode[] | null | undefined): ScreenplayN
   return [createNode("action")];
 }
 
+type Content = Pick<ScreenplayDoc, "title" | "cover" | "nodes">;
+
 export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDocResult {
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [episodeId, setEpisodeId] = useState<string | null>(null);
@@ -91,69 +94,94 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
   const [ready, setReady] = useState(false);
   const [updatedAt, setUpdatedAt] = useState("");
 
-  const hydratedRef = useRef(false);
-  const dirtyRef = useRef(false);
-  const payloadRef = useRef({ title, cover, nodes, episodeId, projectId, updatedAt });
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draft = useRef<{
+    projectId: string;
+    episodeId: string;
+    path: string;
+    updatedAt: string;
+    revision: number;
+    content: Content;
+    flushing: boolean;
+    timer?: ReturnType<typeof setTimeout>;
+    dirty: boolean;
+    pending?: Promise<{ updatedAt: string }>;
+  } | null>(null);
 
-  payloadRef.current = { title, cover, nodes, episodeId, projectId, updatedAt };
+  const putNow = useCallback(async (flush = false) => {
+    const doc = draft.current;
+    if (!doc) throw new Error("剧本尚未加载");
+    if (!doc.pending && !doc.dirty) return { updatedAt: doc.updatedAt };
+    clearTimeout(doc.timer);
+    doc.timer = undefined;
+    doc.flushing ||= flush;
+    if (doc.pending) return doc.pending;
 
-  const putNow = useCallback(async (): Promise<{ updatedAt?: string }> => {
-    const current = payloadRef.current;
-    if (!current.projectId || !current.episodeId || !hydratedRef.current) {
-      return { updatedAt: current.updatedAt || undefined };
-    }
-    if (!dirtyRef.current) {
-      return { updatedAt: current.updatedAt || undefined };
-    }
-    dirtyRef.current = false;
-    setStatus("saving");
-    try {
-      const saved = await api<ScreenplayDoc>(
-        `/api/projects/${current.projectId}/episodes/${current.episodeId}/screenplay`,
-        {
-          method: "PUT",
-          body: {
-            title: current.title,
-            cover: current.cover,
-            nodes: current.nodes,
-            baseUpdatedAt: current.updatedAt,
-          },
-          noCache: true,
+    const save = async () => {
+      // A revision event bumps the sequence; a response from an earlier
+      // sequence must not write its old version back into the local doc.
+      const revision = doc.revision;
+      const ignoreStale = () => {
+        if (doc.dirty && doc.timer === undefined && draft.current === doc) {
+          doc.timer = setTimeout(() => { void putNow().catch(() => {}); }, DEBOUNCE_MS);
         }
-      );
-      if (saved.updatedAt) {
-        setUpdatedAt(saved.updatedAt);
-        payloadRef.current = { ...payloadRef.current, updatedAt: saved.updatedAt };
+        return { updatedAt: doc.updatedAt };
+      };
+      try {
+        while (doc.dirty && doc.timer === undefined) {
+          doc.dirty = false;
+          if (draft.current === doc) setStatus("saving");
+          const saved = await api<ScreenplayDoc>(doc.path, {
+            method: "PUT",
+            body: { ...doc.content, baseUpdatedAt: doc.updatedAt },
+            noCache: true,
+          });
+          if (doc.revision !== revision) return ignoreStale();
+          if (!saved.updatedAt) throw new Error("保存未返回版本，请重新加载");
+          doc.updatedAt = saved.updatedAt;
+          if (draft.current === doc) {
+            setUpdatedAt(doc.updatedAt);
+            window.dispatchEvent(new CustomEvent(derivedEntitiesChangedEvent, { detail: { projectId: doc.projectId } }));
+          }
+        }
+        if (draft.current === doc) {
+          setStatus(doc.dirty ? "dirty" : "saved");
+          setError(null);
+        }
+        return { updatedAt: doc.updatedAt };
+      } catch (err) {
+        if (doc.revision !== revision) return ignoreStale();
+        doc.dirty = true;
+        if (draft.current === doc) {
+          setStatus("error");
+          setError(err instanceof Error ? err.message : "保存失败");
+        }
+        throw err;
+      } finally {
+        doc.pending = undefined;
+        doc.flushing = false;
       }
-      setStatus("saved");
-      setError(null);
-      window.dispatchEvent(new CustomEvent(derivedEntitiesChangedEvent, { detail: { projectId: current.projectId } }));
-      return { updatedAt: saved.updatedAt || current.updatedAt || undefined };
-    } catch (err) {
-      dirtyRef.current = true;
-      setStatus("error");
-      setError(err instanceof Error ? err.message : "保存失败");
-      return { updatedAt: current.updatedAt || undefined };
-    }
+    };
+    doc.pending = trackSave(doc.path, save());
+    return doc.pending;
   }, []);
 
-  const scheduleSave = useCallback(() => {
-    if (!hydratedRef.current) return;
-    dirtyRef.current = true;
+  const scheduleSave = useCallback((patch: Partial<Content>) => {
+    const doc = draft.current;
+    if (!doc) return;
+    doc.content = { ...doc.content, ...patch };
+    doc.dirty = true;
     setStatus("dirty");
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      void putNow();
-    }, DEBOUNCE_MS);
+    clearTimeout(doc.timer);
+    if (!doc.flushing) {
+      doc.timer = setTimeout(() => {
+        void putNow().catch(() => {});
+      }, DEBOUNCE_MS);
+    }
   }, [putNow]);
 
   useEffect(() => {
     let cancelled = false;
-    hydratedRef.current = false;
-    dirtyRef.current = false;
     setReady(false);
-    if (timerRef.current) clearTimeout(timerRef.current);
 
     async function load() {
       if (!projectId) {
@@ -173,9 +201,12 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
         if (!eid) {
           throw new Error("项目还没有集数");
         }
+        const path = `/api/projects/${projectId}/episodes/${eid}/screenplay`;
+        await pendingSave(path)?.catch(() => {});
+        if (cancelled) return;
         const docRes = unwrap(
           await api<ScreenplayDoc | { data: ScreenplayDoc }>(
-            `/api/projects/${projectId}/episodes/${eid}/screenplay`,
+            path,
             { noCache: true }
           )
         );
@@ -183,12 +214,17 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
         setProject(projectRes);
         setEpisodeId(eid);
         setFormat(projectRes.format ?? docRes.format ?? "hollywood");
-        setTitleState(docRes.title || projectRes.name || "");
-        setCoverState(normalizeCover(docRes.cover));
-        setNodesState(normalizeNodes(docRes.nodes));
-        setUpdatedAt(docRes.updatedAt || "");
+        const content = {
+          title: docRes.title || projectRes.name || "",
+          cover: normalizeCover(docRes.cover),
+          nodes: normalizeNodes(docRes.nodes),
+        };
+        draft.current = { projectId, episodeId: eid, path, content, updatedAt: docRes.updatedAt || "", revision: 0, dirty: false, flushing: false };
+        setTitleState(content.title);
+        setCoverState(content.cover);
+        setNodesState(content.nodes);
+        setUpdatedAt(draft.current.updatedAt);
         setStatus("idle");
-        hydratedRef.current = true;
         setReady(true);
       } catch (err) {
         if (cancelled) return;
@@ -200,40 +236,43 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
     void load();
     return () => {
       cancelled = true;
-      if (timerRef.current) clearTimeout(timerRef.current);
-      if (hydratedRef.current && dirtyRef.current) {
-        void putNow();
-      }
+      if (draft.current?.dirty) void putNow(true).catch(() => {});
+      draft.current = null;
     };
   }, [projectId, putNow]);
 
   useEffect(() => {
     const onFlush = (event: Event) => {
       const detail = (event as CustomEvent<ScreenplayFlushDetail>).detail;
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-      void putNow().then((info) => {
-        detail?.done?.(info);
-      });
+      const origin = draft.current;
+      void putNow(true).then(
+        info => draft.current === origin ? detail?.done?.(info) : detail?.fail?.(new Error("已切换剧本")),
+        error => detail?.fail?.(error)
+      );
     };
 
     const onRevised = (event: Event) => {
       const doc = (event as CustomEvent<ScreenplayDoc>).detail;
       if (!doc || typeof doc !== "object") return;
-      const current = payloadRef.current;
+      const current = draft.current;
+      if (!current) return;
       if (doc.episodeId && current.episodeId && doc.episodeId !== current.episodeId) {
         return;
       }
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-      dirtyRef.current = false;
-      if (doc.title) setTitleState(doc.title);
-      setCoverState(normalizeCover(doc.cover));
-      setNodesState(normalizeNodes(doc.nodes));
+      clearTimeout(current.timer);
+      current.timer = undefined;
+      current.dirty = false;
+      current.revision += 1;
+      current.flushing = false;
+      current.content = {
+        title: doc.title || current.content.title,
+        cover: normalizeCover(doc.cover),
+        nodes: normalizeNodes(doc.nodes),
+      };
+      current.updatedAt = doc.updatedAt || current.updatedAt;
+      setTitleState(current.content.title);
+      setCoverState(current.content.cover);
+      setNodesState(current.content.nodes);
       if (doc.format) setFormat(doc.format);
       if (doc.updatedAt) setUpdatedAt(doc.updatedAt);
       setStatus("saved");
@@ -255,7 +294,7 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
       if (next.title && next.title !== title) {
         setTitleState(next.title);
       }
-      scheduleSave();
+      scheduleSave({ cover: next, ...(next.title ? { title: next.title } : {}) });
     },
     [scheduleSave, title]
   );
@@ -264,7 +303,7 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
     (next: ScreenplayNode[]) => {
       const nodes = next.length > 0 ? next : [createNode("action")];
       setNodesState(nodes);
-      scheduleSave();
+      scheduleSave({ nodes });
     },
     [scheduleSave]
   );
@@ -272,8 +311,9 @@ export function useScreenplayDoc(projectId: string | undefined): UseScreenplayDo
   const setTitle = useCallback(
     (next: string) => {
       setTitleState(next);
-      setCoverState((prev) => (prev.title === next ? prev : { ...prev, title: next }));
-      scheduleSave();
+      const nextCover = { ...(draft.current?.content.cover ?? EMPTY_COVER), title: next };
+      setCoverState(nextCover);
+      scheduleSave({ title: next, cover: nextCover });
     },
     [scheduleSave]
   );

@@ -51,7 +51,13 @@ screenplay.post(`${EPISODE_PATH}/revise/accept`, async (c) => {
     projectId,
     episodeId,
     userId,
-    body as { replacements?: unknown; scope?: unknown; baseUpdatedAt?: unknown }
+    body as {
+      replacements?: unknown;
+      scope?: unknown;
+      baseUpdatedAt?: unknown;
+      proposalBaseUpdatedAt?: unknown;
+      sourceDigest?: unknown;
+    }
   );
   return c.json(result);
 });

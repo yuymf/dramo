@@ -22,8 +22,6 @@ export const ADVISORS = [
   },
 ] as const;
 
-export type AdvisorId = (typeof ADVISORS)[number]['id'];
-
 const ADVISOR_IDS = new Set<string>(ADVISORS.map((item) => item.id));
 
 export interface KnowledgeRecord {

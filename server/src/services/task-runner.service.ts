@@ -95,7 +95,17 @@ export class TaskRunnerService {
       aspectRatio: data.aspectRatio,
       stickyKey: data.entityId,
     })
-      .then((url) => this.appendEntityImage(data, url))
+      .then(async (url) => {
+        let canceled = false;
+        try {
+          canceled = (await this.store.getTask(task.id, data.userId))?.status === 'canceled';
+        } catch {
+          // A removed task cannot be canceled anymore; do not attach its image.
+          canceled = true;
+        }
+        if (canceled) return;
+        await this.appendEntityImage(data, url);
+      })
       .catch((err) => {
         logger.error({ err, taskId: task.id }, 'Background SD generation failed');
       });
@@ -241,12 +251,17 @@ export class TaskRunnerService {
         steps: SD_DEFAULT_STEPS,
       });
 
+      // Cancellation can land while the worker generates. Only an active task
+      // may publish side effects (upload, Asset row, entity image).
+      await this.assertActive(taskId, 50);
+
       const stored = await this.storage.uploadImageFromBase64(
         data.projectId,
         base64.startsWith('data:') ? base64 : `data:image/png;base64,${base64}`
       );
       const url = apiFileUrl(this.storage, data.projectId, stored.path, stored.url);
 
+      await this.assertActive(taskId, 75);
       await prisma.asset.create({
         data: {
           projectId: data.projectId,
@@ -266,6 +281,7 @@ export class TaskRunnerService {
       });
       if (!finished) {
         logger.info({ taskId }, 'Skip success write — task was canceled during generation');
+        throw new AppException(ErrorCode.INVALID_INPUT, 'Task is no longer active');
       }
       return url;
     } catch (err) {
@@ -279,6 +295,15 @@ export class TaskRunnerService {
       throw new AppException(ErrorCode.GENERATION_ERROR, failure.message);
     } finally {
       this.pool.release(worker.id);
+    }
+  }
+
+  /** Conditional status write doubles as a lease check before each side effect. */
+  private async assertActive(taskId: string, progress: number): Promise<void> {
+    const active = await this.store.updateTaskIfActive(taskId, { progress });
+    if (!active) {
+      logger.info({ taskId }, 'Skip generation side effects — task was canceled');
+      throw new AppException(ErrorCode.INVALID_INPUT, 'Task is no longer active');
     }
   }
 

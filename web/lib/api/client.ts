@@ -104,42 +104,26 @@ export async function api<T>(
       let retryable: boolean | undefined;
       
       try {
-        // 先读取响应文本
         const responseText = await res.text();
-        
-        if (responseText) {
-          // 尝试解析JSON格式的错误响应
-          if (contentType.includes('application/json')) {
-            try {
-              const errorData = JSON.parse(responseText);
-              // 优先使用结构化的错误消息
-              if (errorData.error?.message) {
-                errorMessage = errorData.error.message;
-                errorCode = errorData.error.code;
-                retryable = errorData.error.retryable;
-              } else if (errorData.message) {
-                errorMessage = errorData.message;
-              } else if (typeof errorData === 'string') {
-                errorMessage = errorData;
-              } else {
-                // 如果无法提取消息，使用默认格式
-                errorMessage = `请求失败 (${res.status})`;
-              }
-            } catch (parseError) {
-              console.warn('[API Client] Failed to parse error JSON:', parseError);
-              // JSON解析失败，使用原始文本（限制长度）
-              const truncated = responseText.length > 200 ? responseText.substring(0, 200) + '...' : responseText;
-              errorMessage = `请求失败: ${truncated}`;
+        // Only structured JSON errors may reach the UI. Raw HTML/text bodies
+        // (proxy errors, malformed JSON) are never shown, truncated or logged.
+        if (responseText && contentType.includes('application/json')) {
+          try {
+            const errorData = JSON.parse(responseText);
+            if (errorData?.error?.message) {
+              errorMessage = errorData.error.message;
+              errorCode = errorData.error.code;
+              retryable = errorData.error.retryable;
+            } else if (errorData?.message) {
+              errorMessage = errorData.message;
+            } else if (typeof errorData === 'string') {
+              errorMessage = errorData;
             }
-          } else {
-            // 非JSON响应，直接使用文本（限制长度）
-            const truncated = responseText.length > 200 ? responseText.substring(0, 200) + '...' : responseText;
-            errorMessage = `请求失败: ${truncated}`;
+          } catch {
+            errorMessage = `请求失败 (${res.status})`;
           }
         }
-      } catch (readError) {
-        // 读取响应失败，使用默认错误信息
-        console.error('[API Client] Failed to read error response:', readError);
+      } catch {
         errorMessage = `请求失败 (${res.status})`;
       }
       
@@ -160,7 +144,15 @@ export async function api<T>(
     
     // 解析响应
     const ct = res.headers.get('content-type') ?? '';
-    const data = (ct.includes('application/json') ? await res.json() : await res.text()) as T;
+    if (res.status === 204) return undefined as T;
+    const invalidResponse = () => new Error(`服务器响应格式无效 (HTTP ${res.status})`);
+    if (!ct.includes('application/json')) throw invalidResponse();
+    let data: T;
+    try {
+      data = await res.json();
+    } catch {
+      throw invalidResponse();
+    }
 
     // 更新客户端缓存（仅GET请求）
     if (method === 'GET' && !options?.noCache && options?.cacheTtlMs) {

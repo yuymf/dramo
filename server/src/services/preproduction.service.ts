@@ -2,7 +2,6 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../lib/db.js';
 import { AppException, ErrorCode } from '../lib/errors.js';
 import { fdxToNodes, nodesToFdx } from '../lib/fdx.js';
-import { deriveFromNodes } from './derive.service.js';
 import { ProjectService } from './project.service.js';
 import { ScreenplayService } from './screenplay.service.js';
 
@@ -35,22 +34,9 @@ export class PreproductionService {
     return episode;
   }
 
+  /** Read-only: scene derivation happens when the screenplay is persisted, never on GET. */
   async listScenes(projectId: string, episodeId: string, userId: string) {
-    const episode = await this.requireEpisode(projectId, episodeId, userId);
-    if (episode.screenplay) {
-      const nodes = Array.isArray(episode.screenplay.nodes)
-        ? (episode.screenplay.nodes as Array<{ type?: string; text?: string }>)
-        : [];
-      await deriveFromNodes(
-        projectId,
-        nodes.map((node, i) => ({
-          id: `n${i}`,
-          type: (node.type as 'scene_heading') ?? 'action',
-          text: node.text ?? '',
-        })),
-        episodeId
-      );
-    }
+    await this.requireEpisode(projectId, episodeId, userId);
     const scenes = await prisma.scene.findMany({
       where: { episodeId },
       orderBy: { sortOrder: 'asc' },

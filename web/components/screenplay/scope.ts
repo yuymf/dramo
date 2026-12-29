@@ -13,6 +13,7 @@ export interface ScreenplayScopeDetail {
 }
 
 export interface ScreenplayFlushDetail {
+  fail?: (error: unknown) => void;
   done?: (info?: { updatedAt?: string }) => void;
 }
 
@@ -46,18 +47,15 @@ export function requestScreenplayFlush(
   timeoutMs = 4000
 ): Promise<{ updatedAt?: string }> {
   if (typeof window === "undefined") return Promise.resolve({});
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = (info?: { updatedAt?: string }) => {
-      if (settled) return;
-      settled = true;
-      resolve(info ?? {});
-    };
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error("保存剧本超时，请稍后重试")), timeoutMs);
     window.dispatchEvent(
       new CustomEvent<ScreenplayFlushDetail>(SCREENPLAY_FLUSH_EVENT, {
-        detail: { done },
+        detail: {
+          done: info => { window.clearTimeout(timer); resolve(info ?? {}); },
+          fail: error => { window.clearTimeout(timer); reject(error); },
+        },
       })
     );
-    window.setTimeout(() => done(), timeoutMs);
   });
 }

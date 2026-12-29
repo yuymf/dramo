@@ -413,6 +413,11 @@ describe('assertExactContiguousSelection', () => {
     expect(() => assertExactContiguousSelection(sampleNodes, ['b', 'c'])).not.toThrow();
   });
 
+  it('checks the exact span even for repeated, unordered ids', () => {
+    expect(() => assertExactContiguousSelection(sampleNodes, ['c', 'b', 'b'])).not.toThrow();
+    expect(() => assertExactContiguousSelection(sampleNodes, ['c', 'a', 'a'])).toThrow(AppException);
+  });
+
   it('rejects holey selection — no silent fill', () => {
     expect(() => assertExactContiguousSelection(sampleNodes, ['a', 'c'])).toThrow(AppException);
     try {

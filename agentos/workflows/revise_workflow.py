@@ -34,7 +34,7 @@ def _new_node_id() -> str:
     return f"n_{uuid.uuid4().hex[:12]}"
 
 
-def sanitize_revise_nodes(raw: Any, _allowed_ids: Set[str]) -> List[Dict[str, str]]:
+def sanitize_revise_nodes(raw: Any) -> List[Dict[str, str]]:
     """Accept rewritten rows (original ids) and in-range additions (new ids)."""
     if not isinstance(raw, list):
         return []
@@ -98,12 +98,6 @@ class ReviseWorkflow(Workflow):
         if not llm_config:
             raise ValueError("LLM configuration is required.")
 
-        allowed_ids = {
-            str(node.get("id")).strip()
-            for node in nodes
-            if isinstance(node, dict) and node.get("id")
-        }
-
         model = get_model_from_config(llm_config)
         agent = Agent(
             name="Screenplay Reviser",
@@ -123,18 +117,11 @@ class ReviseWorkflow(Workflow):
             + json.dumps(user_payload, ensure_ascii=False)
         )
 
-        parsed = safe_parse_json(response.content, expected_type=dict, fallback=None)
-        raw_nodes = None
-        if isinstance(parsed, dict):
-            raw_nodes = parsed.get("nodes")
-        if raw_nodes is None:
-            as_list = safe_parse_json(response.content, expected_type=list, fallback=None)
-            if isinstance(as_list, list):
-                raw_nodes = as_list
-
-        sanitized = sanitize_revise_nodes(raw_nodes, allowed_ids)
+        content = response.content
+        parsed = safe_parse_json(content) if isinstance(content, str) else content
+        raw_nodes = parsed.get("nodes") if isinstance(parsed, dict) else parsed
+        sanitized = sanitize_revise_nodes(raw_nodes)
         if not sanitized:
-            logger.warning("[ReviseWorkflow] Model output unusable; echoing scoped nodes")
-            sanitized = sanitize_revise_nodes(nodes, allowed_ids)
+            raise ValueError("Invalid revision nodes")
 
         return json.dumps({"nodes": sanitized}, ensure_ascii=False)
