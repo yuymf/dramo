@@ -3,9 +3,11 @@
 
 # Dramo
 
-**AI 剧本工作区 — 从大纲到分镜，一处写完。**
+**写一个选择，试玩两种结局。开源游戏与影视剧本工作台。**
 
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-brightgreen?style=flat-square)](https://nodejs.org)
+[**直接打开游戏工作台**](https://yuymf.github.io/dramo/) · [从零写一个任务](docs/game-writing.md) · [下载独立版](https://github.com/yuymf/dramo/releases/latest)
+
+[![Node.js](https://img.shields.io/badge/node-22.12%2B-brightgreen?style=flat-square)](https://nodejs.org)
 [![Docker](https://img.shields.io/badge/docker-compose-2496ED?style=flat-square&logo=docker&logoColor=white)](./docker-compose.yml)
 [![Next.js](https://img.shields.io/badge/Next.js-15-black?style=flat-square&logo=next.js)](./web)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](./LICENSE)
@@ -14,10 +16,36 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/cover.jpg" alt="Dramo — AI 剧本工作区" width="100%">
+  <img src="docs/assets/game.png" alt="Dramo 游戏剧本与试玩" width="100%">
 </p>
 
-Dramo 是 Docker Compose 一键部署的全栈 Monorepo：Next.js 工作台 + Hono API + AgentOS（Agno）剧本 revise + PostgreSQL。需要注册 / 登录（cookie session `dramo_session`）。不存在 `default-local-user`。
+## 先玩《雾港最后一班船》
+
+[打开示例](https://yuymf.github.io/dramo/)，接下阿灯的信，在码头交信领取五枚铜币。再按「上一步」，买票离开。写作和试玩免登录，无需密钥或数据库。
+
+- **[剧情树](docs/assets/game-graph.png)** 会标出刚走过的路线。点节点查看分支条件、跳回原文，或直接从这个段落试玩。编辑器里也可以用 ⌘ / Ctrl + Enter。
+- **[设定库](docs/assets/game-world.png)** 把人物、地点、阵营、道具和任务连起来。给人物添加别名，在引用列表里找出说过这句话的场景。
+- **[剧情审查](docs/assets/game-review.png)** 在本机试走分支，列出选项、结局和每一步的变量变化。回放同一随机结果，退回任意选择继续试。可选 AI 审查需自备兼容接口，核对请求并确认后才会发送剧本全文。
+- **导出与接入**。用单文件 Ink 写对白、任务和随机事件。导出 `.ink` 源码，或将运行包 JSON 交给 [Web、Godot .NET 或 Unity](examples/game/README.md)。
+
+**请备份原稿。** 稿件保存在当前站点的浏览器存储中。清理站点数据前，用「导出 → 工程备份」保存含正文、笔记和设定库的 `.dramo.json`。运行包无法恢复工程。未公开稿件建议使用独立本地域名或本机服务。
+
+[36 秒操作演示](docs/assets/game-demo.mp4) · [中文写作入门](docs/game-writing.md) · [完整改造计划](docs/game-roadmap.md) · [反馈问题](https://github.com/yuymf/dramo/issues/new?template=game.md)
+
+## 本地使用游戏版
+
+推荐 Node.js 22.12+ 和 npm。在仓库根目录运行以下命令，打开 [游戏工作台](http://localhost:12323/game)。
+
+```bash
+npm ci
+npm run dev:web
+```
+
+独立版可从 [Releases](https://github.com/yuymf/dramo/releases/latest) 下载，解压后在目录内运行 `python3 -m http.server 8080 --bind 127.0.0.1`，打开 [本机工作台](http://127.0.0.1:8080/)。也可以用 `npm run build:game -w @dramo/web` 生成 `web/standalone/dist/`，把整个目录部署到静态网站。
+
+## 影视工作区
+
+影视项目使用 Next.js、Hono、AgentOS 和 PostgreSQL，需要注册或登录。
 
 ```
 Nginx (:80)  →  Web (:12323 / :3000)  +  /api/* → Server (:12321)  →  AgentOS (:12322)
@@ -31,7 +59,7 @@ Nginx (:80)  →  Web (:12323 / :3000)  +  /api/* → Server (:12321)  →  Agen
 - 🖼️ **分镜 + SD 池** — A1111 兼容 worker 池（`SD_WORKERS`）出静帧
 - 🐳 **一键 Docker** — Compose 拉起 web / API / AgentOS / Postgres / Nginx
 
-## 快速开始（Docker，推荐）
+## 部署完整影视工作区（Docker）
 
 ```bash
 git clone https://github.com/yuymf/dramo.git

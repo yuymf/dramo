@@ -3,9 +3,11 @@
 
 # Dramo
 
-**AI screenplay workspace — outline to storyboard, one place.**
+**Write a choice and play both endings. An open-source workspace for branching games and screenplays.**
 
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-brightgreen?style=flat-square)](https://nodejs.org)
+[**Launch the editor**](https://yuymf.github.io/dramo/) · [Write your first quest (中文)](docs/game-writing.md) · [Download the standalone app](https://github.com/yuymf/dramo/releases/latest)
+
+[![Node.js](https://img.shields.io/badge/node-22.12%2B-brightgreen?style=flat-square)](https://nodejs.org)
 [![Docker](https://img.shields.io/badge/docker-compose-2496ED?style=flat-square&logo=docker&logoColor=white)](./docker-compose.yml)
 [![Next.js](https://img.shields.io/badge/Next.js-15-black?style=flat-square&logo=next.js)](./web)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](./LICENSE)
@@ -14,10 +16,36 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/cover.jpg" alt="Dramo — AI screenplay workspace" width="100%">
+  <img src="docs/assets/game.png" alt="Dramo game script and playable preview" width="100%">
 </p>
 
-Dramo is a full-stack monorepo for writing screenplays with scoped AI revise: Next.js workspace + Hono API + AgentOS (Agno) + PostgreSQL. Auth is cookie session (`dramo_session`) — register / login required. There is no `default-local-user`.
+## Play the last ferry out of Fog Harbor
+
+[Open the story](https://yuymf.github.io/dramo/), take the letter and deliver it for five coins. Press **上一步** to rewind and buy a ticket instead. The editor and sample are in Chinese. Writing and playtesting require no account, API key or database.
+
+- **[Story graph](docs/assets/game-graph.png)** highlights the route you just took. Inspect conditions, jump to the source or play from a knot with ⌘ / Ctrl + Enter.
+- **[World book](docs/assets/game-world.png)** connects characters, locations, factions, items and quests. Track aliases and jump from a reference to the original dialogue.
+- **[Story review](docs/assets/game-review.png)** explores branches locally. Replay a route with its random seed, inspect variable changes and rewind to any choice. Optional AI review sends the full script to your own compatible endpoint after you review and confirm the request.
+- **Game integration** uses single-file Ink. Export the source or compiled JSON for [Web, Godot .NET or Unity](examples/game/README.md).
+
+**Back up your writing.** Drafts live in the browser for this origin. Before clearing site data, export a `.dramo.json` project via **导出 → 工程备份**. It includes notes and world entries. Runtime JSON cannot restore a project. For private drafts, serve the editor on a dedicated origin or localhost.
+
+[36-second walkthrough](docs/assets/game-demo.mp4) · [Writing tutorial (中文)](docs/game-writing.md) · [Roadmap (中文)](docs/game-roadmap.md) · [Report an issue](https://github.com/yuymf/dramo/issues/new?template=game.md)
+
+## Run the game editor locally
+
+Use Node.js 22.12+ and npm. Run these commands in the repository root and open [the game editor](http://localhost:12323/game).
+
+```bash
+npm ci
+npm run dev:web
+```
+
+For standalone use, unzip the [release](https://github.com/yuymf/dramo/releases/latest), run `python3 -m http.server 8080 --bind 127.0.0.1` in that directory and open [localhost](http://127.0.0.1:8080/). To build from source, run `npm run build:game -w @dramo/web` and serve all of `web/standalone/dist/` from a static host.
+
+## Screenplay workspace
+
+Screenplay projects use Next.js, Hono, AgentOS and PostgreSQL. Register or sign in to use this workspace.
 
 ```
 Nginx (:80)  →  Web (:12323 / :3000)  +  /api/* → Server (:12321)  →  AgentOS (:12322)
@@ -33,9 +61,7 @@ Nginx (:80)  →  Web (:12323 / :3000)  +  /api/* → Server (:12321)  →  Agen
 - 🖼️ **Storyboard + SD pool** — A1111-compatible worker pool (`SD_WORKERS`) for stills
 - 🐳 **One-command Docker** — Compose brings up web, API, AgentOS, Postgres, Nginx
 
-## Quick start (Docker) — recommended
-
-Full stack for strangers:
+## Run the full screenplay stack with Docker
 
 ```bash
 git clone https://github.com/yuymf/dramo.git

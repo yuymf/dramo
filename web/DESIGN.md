@@ -4,7 +4,8 @@ Night writing desk. One ember accent (`#c2410c`). Off-black landing, warm paper 
 
 ## Surfaces
 
-- **Landing (`/`):** persuade. Dark, still, one action: `开始写作` → `/home`.
+- **Landing (`/`)** leads to `试玩并写游戏剧本` → `/game`. The header and film section retain `开始写作` → `/home`.
+- **Game (`/game`)** pairs a light writing surface with a dark player view. The sidebar lists author notes and Ink knots. At 790px and below switch between text and player without resetting the run. This route stores projects in the browser separately from account projects.
 - **Home / projects / settings:** operate. Light paper, same accent, no English eyebrows, no decorative motion.
 - **Project workspace:** operate. Four layers — rail + project panel + canvas + floating AI. Not a 220px module list. Not a fixed right chat column.
 
@@ -53,7 +54,7 @@ Visual baseline: same project at 1440×900, Script / Outline / Beats in light an
 
 ## Rules
 
-- One CTA label: 开始写作.
+- Separate game and screenplay actions. Show the local storage boundary before writing.
 - New project default is Script (`type=script`). Spoken is a weak control at the bottom of the new-project dialog, never on the home CTA.
 - No fake proof pages (cases, blog, pricing).
 - No idle float, grain, ticker, or hover-lift on inert cards.

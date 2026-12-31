@@ -16,11 +16,12 @@ export default function LandingPage() {
             <span className="desk-display-accent">写下第一个故事</span>
           </h1>
           <p className="desk-lede">
-            剧本、分镜、角色，放在同一张书桌上。
+            写下角色对白，给玩家一个选择。边写边玩，导出能在游戏里运行的 Ink 剧本。
           </p>
-          <Link href={WORKSPACE} className="desk-cta">
-            开始写作
+          <Link href="/game" className="desk-cta">
+            试玩并写游戏剧本
           </Link>
+          <p className="mt-3 text-sm text-stone-400">无需登录 · 仅在此浏览器保存</p>
         </div>
 
         <div className="desk-hero-asset desk-enter desk-enter-delay">
@@ -37,29 +38,28 @@ export default function LandingPage() {
               />
             </div>
             <aside className="desk-excerpt" aria-label="示例场次">
-              <p className="desk-excerpt-loc">深夜。书桌。台灯只照得见稿纸。</p>
-              <p className="desk-excerpt-char">猫</p>
-              <p className="desk-excerpt-line">（把笔推过来）先写一句。剩下的我陪你。</p>
+              <p className="desk-excerpt-loc">雾港。末班船即将离岸。</p>
+              <p className="desk-excerpt-char">阿灯</p>
+              <p className="desk-excerpt-line">邮差，最后帮我跑一趟吧。</p>
             </aside>
           </div>
         </div>
       </section>
 
       <section className="desk-section">
-        <h2 className="desk-section-title">打开就是一张稿纸</h2>
+        <h2 className="desk-section-title">一个选择，两条归途</h2>
         <p className="desk-section-body">
-          用一句话起稿。场次、对白和镜头在同一处铺开，改一句就能往下走。
+          《雾港最后一班船》里，接不接这封信，会改变你在码头能做的事。
         </p>
         <div className="desk-sheet">
           <div className="desk-sheet-col">
-            <p className="desk-sheet-kicker">场次</p>
-            <p className="desk-sheet-text">内景。创作者的工作室。夜。</p>
-            <p className="desk-sheet-text">台灯亮着。键盘旁蜷着一只猫。</p>
+            <p className="desk-sheet-kicker">接过信</p>
+            <p className="desk-sheet-text">穿过海堤，遇到随机事件。你可以把信交给船长，拿到五枚铜币。</p>
           </div>
           <div className="desk-sheet-col desk-sheet-col-warm">
-            <p className="desk-sheet-kicker">对白</p>
-            <p className="desk-sheet-text">写下来。别等它自己成型。</p>
-            <p className="desk-sheet-text">先有一句，才有一场戏。</p>
+            <p className="desk-sheet-kicker">直接去码头</p>
+            <p className="desk-sheet-text">付清两枚铜币，登船离开。</p>
+            <p className="desk-sheet-text">雾港的灯，第一次在你身后亮起。</p>
           </div>
         </div>
       </section>
@@ -84,7 +84,7 @@ export default function LandingPage() {
       </section>
 
       <section className="desk-close">
-        <h2 className="desk-display desk-display-close">稿纸已经铺好。</h2>
+        <h2 className="desk-display desk-display-close">也可以写影视剧本。</h2>
         <Link href={WORKSPACE} className="desk-cta">
           开始写作
         </Link>

@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  --font-noto-sans-sc: "Noto Sans SC Variable", "Noto Sans SC";
   --background: #fafaf9;
   --foreground: #1c1917;
 
