@@ -706,3 +706,31 @@
     gap: 4px;
   }
 }
+
+.game-source .game-scene-button {
+  color: #9a3412;
+  background: #fff0e4;
+  gap: 5px;
+  font-weight: 600;
+}
+.game-source .game-scene-button:hover {
+  background: #f6ddca;
+}
+.game-source .game-bar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.game-source .game-bar button {
+  flex-shrink: 0;
+}
+
+.game-end button {
+  margin: 12px auto;
+  color: #ffd1ad;
+  border: 1px solid #8a6f59;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}

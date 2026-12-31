@@ -1,4 +1,5 @@
 import { Compiler, CompilerOptions, Story } from "inkjs/full";
+import type { ControlCommand } from "inkjs/engine/ControlCommand";
 import type { ParsedObject } from "inkjs/compiler/Parser/ParsedHierarchy/Object";
 import type { Knot } from "inkjs/compiler/Parser/ParsedHierarchy/Knot";
 import type { Choice } from "inkjs/compiler/Parser/ParsedHierarchy/Choice";
@@ -12,6 +13,7 @@ export type Note = { line: number; title: string; detail: string; category: stri
 type Step = { label: string; line: number };
 export type Change = { name: string; before: string; after: string };
 type Selection = Step & { index: number };
+type Transcript = [number, string][] | null;
 type Ending = {
   seed: number;
   opening: Change[];
@@ -22,6 +24,7 @@ type Ending = {
 export type Audit = {
   notes: Note[];
   routes: Ending[];
+  transcripts: Transcript[];
   choices: Step[];
   knots: Step[];
   variables: Step[];
@@ -50,8 +53,7 @@ function indexStory(compiler: Compiler, source: string, audit: Audit) {
   const pending: ParsedObject[] = [compiler.parsedStory];
   while (pending.length) {
     const node = pending.pop()!;
-    if (node.content)
-      for (let i = node.content.length - 1; i >= 0; i--) pending.push(node.content[i]);
+    if (node.content) for (let i = node.content.length - 1; i >= 0; i--) pending.push(node.content[i]);
     const line = node.debugMetadata?.startLineNumber;
     if (!line) continue;
     switch (node.typeName) {
@@ -104,8 +106,7 @@ function indexStory(compiler: Compiler, source: string, audit: Audit) {
         refs.add((node as VariableReference).name);
         break;
       case "FunctionCall":
-        if ("name" in node && /^(RANDOM|LIST_RANDOM)$/.test(String(node.name)))
-          audit.randomized = true;
+        if ("name" in node && /^(RANDOM|LIST_RANDOM)$/.test(String(node.name))) audit.randomized = true;
         break;
     }
   }
@@ -114,10 +115,44 @@ function indexStory(compiler: Compiler, source: string, audit: Audit) {
   return { choices, guards, linked, writes, refs };
 }
 
+// Ink emits tag contents as strings alongside dialogue. Use the same delimiters
+// as StoryState.currentText without loading a second copy of the Ink runtime.
+const beginTag: ControlCommand.CommandType.BeginTag = 24;
+const endTag: ControlCommand.CommandType.EndTag = 25;
+
+function displayedRows(story: Story, text: string): Transcript {
+  const rows: [number, string][] = [];
+  let inTag = false;
+  let unlocated = false;
+  for (const item of story.state.outputStream) {
+    if ("commandType" in item) {
+      if (item.commandType === beginTag) inTag = true;
+      if (item.commandType === endTag) inTag = false;
+      continue;
+    }
+    if (inTag || !("value" in item) || typeof item.value !== "string") continue;
+    const previous = rows.at(-1);
+    if (!item.value.trim()) {
+      if (previous) previous[1] += item.value;
+      continue;
+    }
+    const line = item.debugMetadata?.startLineNumber;
+    if (!line) unlocated = true;
+    else if (previous?.[0] === line) previous[1] += item.value;
+    else rows.push([line, item.value]);
+  }
+  // Inline expressions lack metadata. A single source line can anchor the
+  // rendered value, but a glued passage with several possible lines cannot.
+  if (rows.length === 1) return [[rows[0][0], text]];
+  if (unlocated || !rows.length) return null;
+  return rows.map(([line, raw]) => [line, story.state.CleanOutputWhitespace(raw).trim()]);
+}
+
 export function auditStory(source: string): Audit {
   const audit: Audit = {
     notes: [],
     routes: [],
+    transcripts: [],
     variables: [],
     choices: [],
     knots: [],
@@ -131,12 +166,16 @@ export function auditStory(source: string): Audit {
   if (!source.trim()) return audit;
   const compiler = new Compiler(source, new CompilerOptions(null, [], true));
   let story = compiler.Compile();
-  const original = String(story.ToJson());
   const index = indexStory(compiler, source, audit);
   const seen = new Set<number>();
   const reached = new Set<string>();
   audit.seeds = audit.randomized ? [1, 17, 42] : [1];
-  type Branch = Pick<Ending, "seed" | "opening" | "path"> & { state: string; choice?: Selection };
+  type Branch = Pick<Ending, "seed" | "opening" | "path"> & {
+    state: string;
+    choice?: Selection;
+    transcript: Transcript;
+    chars: number;
+  };
   const snapshot = () => audit.variables.map(({ label }) => String(story.variablesState.$(label)));
   const queue: Branch[] = [];
   const started = performance.now();
@@ -144,7 +183,7 @@ export function auditStory(source: string): Audit {
   for (const seed of audit.seeds) {
     story.ResetState();
     story.state.storySeed = seed;
-    queue.push({ seed, opening: [], path: [], state: story.state.ToJson() });
+    queue.push({ seed, opening: [], path: [], state: story.state.ToJson(), transcript: [], chars: 0 });
   }
   while (
     queue.length &&
@@ -154,11 +193,24 @@ export function auditStory(source: string): Audit {
     const branch = queue.shift()!;
     const { choice, seed } = branch;
     const line = choice?.line || 1;
+    // Siblings share their prefix until visited. Discard incomplete records
+    // instead of sending an apparently complete but misleading excerpt.
+    let transcript = branch.transcript?.slice() ?? null;
+    let chars = branch.chars;
+    const record = (line: number, text: string) => {
+      if (!transcript) return;
+      chars += text.length;
+      if (line < 1 || chars > 50_000 || transcript.length >= 4096) transcript = null;
+      else transcript.push([line, text]);
+    };
     audit.states++;
     try {
       story.state.LoadJson(branch.state);
       const before = snapshot();
-      if (choice) story.ChooseChoiceIndex(choice.index);
+      if (choice) {
+        story.ChooseChoiceIndex(choice.index);
+        record(choice.line, choice.label);
+      }
       let last = "";
       let count = 0;
       while (story.canContinue) {
@@ -172,7 +224,14 @@ export function auditStory(source: string): Audit {
           throw new Error("长时间没有产生可读文本，请检查循环跳转或复杂计算。");
         }
         const text = story.currentText?.trim();
-        if (text) last = text;
+        if (text) {
+          last = text;
+          if (transcript) {
+            const rows = displayedRows(story, text);
+            if (!rows) transcript = null;
+            else for (const [line, value] of rows) record(line, value);
+          }
+        }
       }
       if (story.canContinue) continue;
       const after = snapshot();
@@ -191,6 +250,7 @@ export function auditStory(source: string): Audit {
         if (!signatures.has(signature)) {
           signatures.add(signature);
           audit.routes.push({ seed, ...route });
+          audit.transcripts.push(transcript?.length ? transcript : null);
         }
         continue;
       }
@@ -207,11 +267,15 @@ export function auditStory(source: string): Audit {
           seed,
           opening,
           path,
+          transcript,
+          chars,
           choice: { label: choice.text, line: step?.line ?? 0, index: choice.index },
         });
       }
     } catch (error) {
-      story = new Story(original);
+      // Serializing the compiled story would erase source locations for siblings.
+      story = new Story(story.mainContentContainer, story.listDefinitions?.lists ?? null);
+      story.ResetState();
       const detail = error instanceof Error ? error.message : "请在试玩窗口复现此路线。";
       const labels = branch.path.map((s) => s.label);
       if (choice) labels.push(choice.label);

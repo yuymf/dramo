@@ -1,0 +1,88 @@
+dialog.new-game {
+  --ng-accent: #c2410c;
+  --ng-rule: #e7e2dc;
+  width: min(696px, calc(100% - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  background: #fffefa;
+  color: #1c1917;
+  box-shadow: 0 20px 70px #14110f38;
+  overscroll-behavior: contain;
+}
+.new-game::backdrop { background: #14110f80; }
+.new-game :is(header, footer) { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.new-game header { padding: 16px 20px 12px 26px; }
+.new-game h2 { font-size: 19px; font-weight: 650; }
+.new-game button { display: flex; align-items: center; justify-content: center; min-height: 40px; cursor: pointer; }
+.new-game header button { width: 40px; color: #57534e; border-radius: 50%; }
+.new-game header button:hover { background: #f1eeeb; }
+.new-game svg { width: 18px; height: 18px; }
+.new-game .ng-body { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 0 26px 22px; }
+.new-game fieldset { display: grid; gap: 4px; min-width: 0; border: 0; padding: 0; }
+.new-game fieldset label {
+  display: grid;
+  grid-template-columns: 20px 1fr 16px;
+  align-content: center;
+  align-items: center;
+  gap: 3px 10px;
+  padding: 12px;
+  border-radius: 9px;
+  cursor: pointer;
+  position: relative;
+}
+.new-game fieldset input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.new-game fieldset label:hover { background: #f5f2ed; }
+.new-game fieldset label:has(:checked) { color: #9a3412; background: #ffebdd; }
+.new-game fieldset label:has(:focus-visible) { outline: 2px solid var(--ng-accent); outline-offset: -2px; }
+.new-game fieldset strong { font-size: 15px; font-weight: 600; }
+.new-game fieldset span, .new-game .ng-summary { font-size: 13px; line-height: 1.6; grid-column: 2 / -1; color: #57534e; }
+.new-game .ng-preview {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 18px;
+  padding: 26px;
+  border-radius: 10px;
+  background: #191714;
+  color: #fbf8f3;
+  line-height: 1.85;
+  font-size: 16px;
+}
+.new-game .ng-preview h3 { font-size: 13px; color: #cfc7bc; }
+.new-game .ng-preview strong { display: block; margin-bottom: 4px; font-size: 14px; color: #ffbd91; }
+.new-game .ng-summary { display: none; }
+.new-game footer { border-top: 1px solid var(--ng-rule); padding: 18px 26px 22px; }
+.new-game footer label { display: flex; flex: 1; align-items: center; gap: 12px; white-space: nowrap; min-width: 0; font-size: 14px; }
+.new-game footer input {
+  min-width: 0;
+  flex: 1;
+  height: 42px;
+  padding-inline: 12px;
+  border: 1px solid #cec7bf;
+  border-radius: 7px;
+  background: white;
+  color: #1c1917;
+  font-size: 16px;
+}
+.new-game footer input::placeholder { color: #736c66; }
+.new-game footer button { min-height: 42px; padding-inline: 24px; border-radius: 7px; color: white; background: var(--ng-accent); font-weight: 600; }
+.new-game footer button:hover { background: #9a3412; }
+.new-game footer button:focus-visible { outline: 2px solid #191714; outline-offset: 2px; }
+@media (max-width: 630px) {
+  dialog.new-game { width: calc(100% - 20px); max-height: calc(100dvh - 20px); }
+  .new-game header { padding: 8px 10px 8px 16px; }
+  .new-game .ng-body { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 0 16px 14px; }
+  .new-game fieldset { grid-template-columns: 1fr 1fr; }
+  .new-game fieldset label { min-height: 46px; gap: 6px; padding: 8px; grid-template-columns: 16px 1fr 16px; }
+  .new-game fieldset strong { font-size: 14px; }
+  .new-game fieldset span { display: none; }
+  .new-game .ng-preview { gap: 10px; padding: 16px; font-size: 15px; min-height: 176px; }
+  .new-game .ng-summary { display: block; color: #cfc7bc; }
+  .new-game .ng-preview h3 { display: none; }
+  .new-game footer { padding: 14px 16px 16px; flex-direction: column; gap: 12px; align-items: stretch; }
+  .new-game footer button { min-height: 44px; }
+}

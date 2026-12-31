@@ -5,9 +5,11 @@ import type { usePlayer } from "./usePlayer";
 export function Preview({
   player,
   locate,
+  extend,
 }: {
   player: ReturnType<typeof usePlayer>;
   locate: (line: number) => void;
+  extend?: () => void;
 }) {
   const { frame, busy, error, warnings, send, reset } = player;
   const changed = new Map(frame?.changes);
@@ -71,7 +73,16 @@ export function Preview({
                 </button>
               ))}
             </div>
-            {!frame.choices.length && <div className="game-end">— 本次试玩结束 —</div>}
+            {!frame.choices.length && (
+              <div className="game-end">
+                — 本次试玩结束 —
+                {extend && (
+                  <button disabled={busy} onClick={extend}>
+                    续写这个结局 <ChevronRight />
+                  </button>
+                )}
+              </div>
+            )}
           </>
         )}
         {!!warnings?.length && (

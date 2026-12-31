@@ -6,7 +6,13 @@ import { Compiler, CompilerOptions } from "inkjs/full";
 import { sample } from "../lib/game/project";
 import { auditStory } from "../lib/game/review";
 import { routeReport } from "../lib/game/reviewRoutes";
-import { buildRequest, endpoint, requestReview, verifiedNotes } from "../lib/game/reviewAI";
+import {
+  reviewSections,
+  buildRequest,
+  endpoint,
+  requestReview,
+  verifiedNotes,
+} from "../lib/game/reviewAI";
 
 test("seeded exploration reaches both endings and reads task and reward values without touching the project", () => {
   const before = JSON.stringify(sample);
@@ -40,8 +46,7 @@ test("exported routes replay by seed and choice index, preserving every variable
   for (const route of report.routes) {
     const story = new Compiler(sample.source, new CompilerOptions(null, [], true)).Compile();
     story.state.storySeed = route.seed;
-    const snapshot = () =>
-      audit.variables.map(({ label }) => String(story.variablesState.$(label)));
+    const snapshot = () => audit.variables.map(({ label }) => String(story.variablesState.$(label)));
     story.ContinueMaximally();
     let ending = "";
     for (const step of route.path) {
@@ -98,9 +103,7 @@ VAR 未用 = 3
 });
 
 test("dynamic targets suppress static reachability claims, choice loops stop at a visible bound", () => {
-  const dynamic = auditStory(
-    "VAR dest = -> home\n-> dest\n=== home ===\n-> END\n=== ghost ===\n-> END",
-  );
+  const dynamic = auditStory("VAR dest = -> home\n-> dest\n=== home ===\n-> END\n=== ghost ===\n-> END");
   assert.ok(dynamic.dynamic);
   assert.deepEqual(dynamic.notes, []);
   const loop = auditStory("-> start\n=== start ===\n+ [重来] -> start");
@@ -137,7 +140,7 @@ test("remote requests use an explicit allowlist and validate model evidence agai
   ]) {
     assert.throws(() => verifiedNotes(answer, sample.source));
   }
-  assert.deepEqual(verifiedNotes('{"issues":[]}', sample.source), []);
+  assert.deepEqual(verifiedNotes('{"issues":[]}', sample.source), { notes: [], skipped: 0 });
 });
 
 test("localhost Chat Completions request accepts verified quotes and rejects redirects", async (t) => {
@@ -162,9 +165,7 @@ test("localhost Chat Completions request accepts verified quotes and rejects red
     }
     const note = { line: 7, title: "角色动机", detail: "请核实", quote: "阿灯：邮差" };
     res.setHeader("Content-Type", "application/json");
-    res.end(
-      JSON.stringify({ choices: [{ message: { content: JSON.stringify({ issues: [note] }) } }] }),
-    );
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ issues: [note] }) } }] }));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -182,7 +183,7 @@ test("localhost Chat Completions request accepts verified quotes and rejects red
       sample.source,
       new AbortController().signal,
     );
-  assert.equal((await request("/v1/chat/completions"))[0].line, 7);
+  assert.equal((await request("/v1/chat/completions")).notes[0].line, 7);
   await assert.rejects(request("/redirect"));
   assert.deepEqual(requests, ["/v1/chat/completions", "/redirect"]);
   await assert.rejects(
@@ -203,4 +204,49 @@ test("a silent loop does not hide the working ending on another branch", () => {
   assert.equal(report.partial, true);
   assert.equal(report.notes[0].line, 1);
   assert.equal(report.routes[0].text, "到家。");
+});
+
+test("只审当前段落时保留原稿行号，排除范围外的全文、笔记和建议", () => {
+  const scope = reviewSections(sample.source)[0];
+  assert.equal(scope.name, "灯塔");
+  const req = buildRequest(sample, "qwen", false, scope, "检查人物动机");
+  const { text } = JSON.parse(req.messages[1].content);
+  assert.equal(text[0][0], 5);
+  assert.equal(text.at(-1)[0], 11);
+  assert.ok(!req.messages[1].content.includes("买票，离开雾港"));
+  assert.ok(req.messages[0].content.includes("检查人物动机"));
+  assert.throws(() =>
+    verifiedNotes(
+      JSON.stringify({ issues: [{ line: 1, quote: "铜币", title: "数量", detail: "修改" }] }),
+      sample.source,
+      scope,
+    ),
+  );
+});
+
+test("审查保留可核对建议，行号错位只能用范围内唯一的逐字原文定位", () => {
+  const issue = { line: 1, quote: "邮差，最后帮我跑一趟吧。", title: "核对", detail: "原文" };
+  const data = JSON.stringify({ issues: [issue, { ...issue, quote: "杜撰的台词" }] });
+  const result = verifiedNotes(data, sample.source);
+  assert.equal(result.notes[0].line, 7);
+  assert.equal(result.skipped, 1);
+  assert.throws(() => verifiedNotes(data, sample.source, { start: 9, end: 12 }));
+  assert.throws(() => verifiedNotes(data, sample.source + "\n" + issue.quote));
+});
+
+test("路线审查只发送实际显示的内容，不能引用同一行隐藏的条件或未走过的路线", () => {
+  const doc = { ...sample, source: "你接过一封信。\n{有信:把信交给她|把信留给他}\n你把那封信烧了。" };
+  const route: [number, string][] = [
+    [1, "你接过一封信。"],
+    [2, "把信交给她"],
+  ];
+  const payload = buildRequest(doc, "qwen", false, route);
+  assert.deepEqual(JSON.parse(payload.messages[1].content), { text: route });
+  const issue = { title: "交信", detail: "核实去向", line: 2, quote: "把信交给她" };
+  const answer = JSON.stringify({
+    issues: [issue, { ...issue, quote: "把信留给他" }, { ...issue, line: 3, quote: "你把那封信烧了。" }],
+  });
+  const { notes, skipped } = verifiedNotes(answer, doc.source, route);
+  assert.equal(skipped, 2);
+  assert.equal(notes[0].line, 2);
 });

@@ -23,9 +23,10 @@
 
 [打开示例](https://yuymf.github.io/dramo/)，接下阿灯的信，在码头交信领取五枚铜币。再按「上一步」，买票离开。写作和试玩免登录，无需密钥或数据库。
 
+- **写场景**。点「新建」选空白稿、角色恋爱、RPG 任务或肉鸽事件。填好对白、选项和结果就能试玩。走到结尾，点「续写这个结局」接下一场。
 - **[剧情树](docs/assets/game-graph.png)** 会标出刚走过的路线。点节点查看分支条件、跳回原文，或直接从这个段落试玩。编辑器里也可以用 ⌘ / Ctrl + Enter。
 - **[设定库](docs/assets/game-world.png)** 把人物、地点、阵营、道具和任务连起来。给人物添加别名，在引用列表里找出说过这句话的场景。
-- **[剧情审查](docs/assets/game-review.png)** 在本机试走分支，列出选项、结局和每一步的变量变化。回放同一随机结果，退回任意选择继续试。可选 AI 审查需自备兼容接口，核对请求并确认后才会发送剧本全文。
+- **[剧情审查](docs/assets/game-review.png)** 在本机试走分支，列出选项、结局和每一步的变量变化。回放同一随机结果，退回任意选择继续试。可选 AI 审查能核对一条试玩路线、单个段落或全文。[本机版](docs/local-game.md) 可选 LM Studio 中的对话模型。在线版使用自填接口，核对请求并确认后才会发送所选内容。
 - **导出与接入**。用单文件 Ink 写对白、任务和随机事件。导出 `.ink` 源码，或将运行包 JSON 交给 [Web、Godot .NET 或 Unity](examples/game/README.md)。
 
 **请备份原稿。** 稿件保存在当前站点的浏览器存储中。清理站点数据前，用「导出 → 工程备份」保存含正文、笔记和设定库的 `.dramo.json`。运行包无法恢复工程。未公开稿件建议使用独立本地域名或本机服务。
@@ -41,7 +42,7 @@ npm ci
 npm run dev:web
 ```
 
-独立版可从 [Releases](https://github.com/yuymf/dramo/releases/latest) 下载，解压后在目录内运行 `python3 -m http.server 8080 --bind 127.0.0.1`，打开 [本机工作台](http://127.0.0.1:8080/)。也可以用 `npm run build:game -w @dramo/web` 生成 `web/standalone/dist/`，把整个目录部署到静态网站。
+想用本机 AI 审查，可下载 [Dramo 本机版](https://github.com/yuymf/dramo/releases/latest) 并解压。在 Mac 上双击「启动 Dramo.command」，其他平台执行 `node serve.mjs`。打开 [本机工作台](http://127.0.0.1:18589/)，按[本机版指南](docs/local-game.md)连接 LM Studio。只需静态网页时，直接部署包内的 `dist/`。
 
 ## 影视工作区
 

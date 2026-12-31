@@ -99,3 +99,6 @@ web/uploads/
 !.yarn/plugins
 !.yarn/releases
 !.yarn/versions
+
+# Private local writing projects
+/web/standalone/start.dramo.json

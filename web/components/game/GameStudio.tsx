@@ -1,5 +1,8 @@
 "use client";
 
+import { sceneExits } from "@/lib/game/scene";
+import { NewGame } from "./NewGame";
+import { WriteScene } from "./WriteScene";
 import { StoryGraph } from "./StoryGraph";
 import { WorldBook } from "./WorldBook";
 import { StoryReview } from "./StoryReview";
@@ -35,7 +38,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   activeKey,
-  empty,
   library,
   newKey,
   readFile,
@@ -61,11 +63,20 @@ function download(filename: string, text: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-export function GameStudio({ home = "/" }: { home?: string }) {
+export function GameStudio({
+  home = "/",
+  initial = sample,
+  initialNotice = "",
+}: {
+  home?: string;
+  initial?: Manuscript;
+  initialNotice?: string;
+}) {
+  const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState<Draft>();
   const current = useRef<Draft | null>(null);
   const [unsaved, setUnsaved] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(initialNotice);
   const [projects, setProjects] = useState<Draft[]>([]);
   const [unreadable, setUnreadable] = useState<{ key: string; raw: string }[]>([]);
   const file = useRef<HTMLInputElement>(null);
@@ -101,8 +112,8 @@ export function GameStudio({ home = "/" }: { home?: string }) {
     } catch {
       setNotice("无法读取上次的工程，已打开示例。");
     }
-    save({ key: newKey(), doc: sample, raw: null });
-  }, []);
+    save({ key: newKey(), doc: initial, raw: null });
+  }, [initial]);
 
   useEffect(() => {
     if (!unsaved) return;
@@ -186,7 +197,7 @@ export function GameStudio({ home = "/" }: { home?: string }) {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <button onClick={() => open({ key: newKey(), doc: empty, raw: null })}>
+          <button onClick={() => setCreating(true)}>
             <FilePlus2 />
             新建
           </button>
@@ -220,6 +231,15 @@ export function GameStudio({ home = "/" }: { home?: string }) {
           {!unsaved && <button onClick={() => setNotice("")}>知道了</button>}
         </div>
       )}
+      {creating && (
+        <NewGame
+          onClose={() => setCreating(false)}
+          onCreate={(doc) => {
+            setCreating(false);
+            open({ key: newKey(), doc, raw: null });
+          }}
+        />
+      )}
       <Desk key={draft.key} doc={doc} edit={edit} />
     </main>
   );
@@ -244,6 +264,7 @@ function Desk({ doc, edit }: { doc: Manuscript; edit: (patch: Partial<Manuscript
   const [line, setLine] = useState(1);
   const [reviewOpened, setReviewOpened] = useState(false);
   const [target, setTarget] = useState("");
+  const [writing, setWriting] = useState<number>();
   const [playing, setPlaying] = useState(false);
   const editor = useRef<EditorView>(null);
   const player = usePlayer(doc.source);
@@ -280,6 +301,8 @@ function Desk({ doc, edit }: { doc: Manuscript; edit: (patch: Partial<Manuscript
       </button>
     );
   }
+  const exits = sceneExits(doc.source);
+  const activeExits = exits.filter((e) => e.name === player.frame?.currentKnot);
   const incoming = player.jumps?.filter((jump) => jump.target === target);
   function locate(n: number, showLinks = false) {
     if (!showLinks) setTarget("");
@@ -309,6 +332,36 @@ function Desk({ doc, edit }: { doc: Manuscript; edit: (patch: Partial<Manuscript
   }
   return (
     <>
+      {writing !== undefined && (
+        <WriteScene
+          doc={doc}
+          exits={exits}
+          initialExit={writing}
+          onClose={() => setWriting(undefined)}
+          onInsert={(text, exit, entry) => {
+            const view = editor.current!;
+            const from = view.state.doc.length;
+            const spacer = from ? "\n\n" : "";
+            const changes = [];
+            let anchor = from + spacer.length;
+            if (exit) {
+              const line = view.state.doc.line(exit);
+              const insert = "-> " + entry;
+              changes.push({ from: line.from, to: line.to, insert });
+              anchor += insert.length - line.length;
+            }
+            changes.push({ from, insert: spacer + text + "\n" });
+            go("source");
+            view.dispatch({
+              changes,
+              selection: { anchor },
+              effects: EditorView.scrollIntoView(anchor, { y: "start" }),
+            });
+            setWriting(undefined);
+            requestAnimationFrame(() => view.focus());
+          }}
+        />
+      )}
       <div className="game-actions">
         {playing && (
           <button className="game-toggle" onClick={() => go("source")}>
@@ -451,6 +504,10 @@ function Desk({ doc, edit }: { doc: Manuscript; edit: (patch: Partial<Manuscript
         <section className="game-paper">
           <div className="game-source" hidden={section !== "source"}>
             <div className="game-bar">
+              <button className="game-scene-button" onClick={() => setWriting(0)}>
+                <GitBranch />
+                写场景
+              </button>
               {snippets.map(([name, text]) => (
                 <button key={name} title={"在光标处插入" + name} onClick={() => insert(text)}>
                   + {name}
@@ -514,7 +571,11 @@ function Desk({ doc, edit }: { doc: Manuscript; edit: (patch: Partial<Manuscript
             </>
           )}
         </section>
-        <Preview player={player} locate={locate} />
+        <Preview
+          player={player}
+          locate={locate}
+          extend={activeExits.length === 1 ? () => setWriting(activeExits[0].line) : undefined}
+        />
       </div>
     </>
   );

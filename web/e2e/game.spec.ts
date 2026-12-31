@@ -60,6 +60,7 @@ test("免登录试玩，分支、任务、回退与运行包读档", async ({ pa
 test("新建、笔记、本机恢复、源码与备份往返", async ({ page }) => {
   await page.goto("/game");
   await button(page, "新建").click();
+  await button(page, "开始写作").click();
   await page.getByLabel("剧本标题").fill("新故事");
   await button(page, "+ 分支").click();
   await button(page, "答应").click();
@@ -93,6 +94,7 @@ test("新建、笔记、本机恢复、源码与备份往返", async ({ page }) 
 test("错误行、错误稿备份、循环隔离与恢复", async ({ page }) => {
   await page.goto("/game");
   await button(page, "新建").click();
+  await button(page, "开始写作").click();
   const edit = page.locator(".cm-content");
   await edit.click();
   await page.keyboard.insertText("天亮了。\n-> missing");
@@ -112,6 +114,7 @@ test("错误行、错误稿备份、循环隔离与恢复", async ({ page }) => 
   });
   await expect(player(page)).toContainText("运行超时", { timeout: 12000 });
   await button(page, "新建").click();
+  await button(page, "开始写作").click();
   await button(page, "+ 任务").click();
   await button(page, "接下任务").click();
   await button(page, "交付任务").click();
@@ -169,6 +172,7 @@ test("从段落反查直接跳转来源，点击定位", async ({ page }) => {
 test("输入中文后立即关闭，重开保留稿件，拒绝错误导入", async ({ page, context }) => {
   await page.goto("/game");
   await button(page, "新建").click();
+  await button(page, "开始写作").click();
   await page.locator(".cm-content").click();
   await page.keyboard.insertText("岚：今晚我不走了。\n-> END");
   await page.close();

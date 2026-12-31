@@ -23,9 +23,10 @@
 
 [Open the story](https://yuymf.github.io/dramo/), take the letter and deliver it for five coins. Press **上一步** to rewind and buy a ticket instead. The editor and sample are in Chinese. Writing and playtesting require no account, API key or database.
 
+- **Write a scene** from a blank page or pick a relationship, quest or roguelike template. Fill in dialogue, choices and outcomes, then continue directly from a playable ending.
 - **[Story graph](docs/assets/game-graph.png)** highlights the route you just took. Inspect conditions, jump to the source or play from a knot with ⌘ / Ctrl + Enter.
 - **[World book](docs/assets/game-world.png)** connects characters, locations, factions, items and quests. Track aliases and jump from a reference to the original dialogue.
-- **[Story review](docs/assets/game-review.png)** explores branches locally. Replay a route with its random seed, inspect variable changes and rewind to any choice. Optional AI review sends the full script to your own compatible endpoint after you review and confirm the request.
+- **[Story review](docs/assets/game-review.png)** explores branches locally. Replay a route with its random seed, inspect variable changes and rewind to any choice. AI review can examine one playthrough, a single knot or the whole script. Run it on your computer with LM Studio or confirm a request to your own compatible endpoint.
 - **Game integration** uses single-file Ink. Export the source or compiled JSON for [Web, Godot .NET or Unity](examples/game/README.md).
 
 **Back up your writing.** Drafts live in the browser for this origin. Before clearing site data, export a `.dramo.json` project via **导出 → 工程备份**. It includes notes and world entries. Runtime JSON cannot restore a project. For private drafts, serve the editor on a dedicated origin or localhost.
@@ -41,7 +42,7 @@ npm ci
 npm run dev:web
 ```
 
-For standalone use, unzip the [release](https://github.com/yuymf/dramo/releases/latest), run `python3 -m http.server 8080 --bind 127.0.0.1` in that directory and open [localhost](http://127.0.0.1:8080/). To build from source, run `npm run build:game -w @dramo/web` and serve all of `web/standalone/dist/` from a static host.
+To run AI review with a local model, unzip the [standalone release](https://github.com/yuymf/dramo/releases/latest), run `node serve.mjs` and open [the local studio](http://127.0.0.1:18589/). Start LM Studio on 127.0.0.1 port 1234 and load a chat model that supports structured output. See [setup instructions (中文)](docs/local-game.md). For static hosting, publish only the included `dist/` directory.
 
 ## Screenplay workspace
 

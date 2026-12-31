@@ -122,6 +122,11 @@ export class Playthrough {
       currentKnot: (
         story.currentChoices[0]?.sourcePath ??
         story.state.previousPathString ??
+        // END clears Ink's pointers. A divert and its one-line ending can
+        // share one Continue(), so lastPath may still be the previous knot.
+        story.state.outputStream
+          .findLast((item) => item.parent && item.toString().trim())
+          ?.path.toString() ??
         lastPath
       )?.split(".")[0],
       visited: this.knots

@@ -1,6 +1,6 @@
 {
   "name": "@dramo/web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "dev": "next dev --turbopack -p 12323",
@@ -9,7 +9,8 @@
     "lint": "eslint",
     "test:e2e": "playwright test",
     "build:game": "vite build standalone",
-    "test:game": "tsx --test tests/game-engine.test.ts tests/graph.test.ts tests/review.test.ts tests/world.test.ts"
+    "test:game": "tsx --test tests/game-engine.test.ts tests/graph.test.ts tests/review.test.ts tests/transcripts.test.ts tests/world.test.ts tests/starters.test.ts tests/scene.test.ts tests/standalone.test.mjs",
+    "start:game": "node standalone/serve.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
